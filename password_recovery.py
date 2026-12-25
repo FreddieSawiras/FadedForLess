@@ -156,3 +156,62 @@ def render(admin_email, send, wrap, hash_password, configured):
         else:
             st.error("Invalid or expired verification code. Double-check your email and code, or request a new code.")
 
+
+
+def change_password(db, user_id, current, new, hash_password):
+    """Verify current password and atomically replace it for this customer."""
+    if user_id is None or not (8 <= len(new) <= 128) or current == new:
+        return False
+    row = db.execute("SELECT salt,password_hash FROM users WHERE id=?", (user_id,)).fetchone()
+    if not row:
+        return False
+    old_salt, old_hash = row
+    _, check = hash_password(current, old_salt)
+    if not secrets.compare_digest(check, old_hash):
+        return False
+    salt, password_hash = hash_password(new)
+    rows = db.execute("""UPDATE users SET salt=?,password_hash=?
+        WHERE id=? AND salt=? AND password_hash=? RETURNING id""",
+        (salt,password_hash,user_id,old_salt,old_hash)).fetchall()
+    db.commit()
+    return bool(rows)
+
+
+def render_change(user, hash_password):
+    if not user or user.get("is_admin") or user.get("id") is None:
+        return
+    st.markdown("#### Change password")
+    st.caption("Changing your password signs you out and revokes remembered logins on other devices.")
+    with st.form("ffl_change_password", clear_on_submit=True):
+        current = st.text_input("Current password", type="password")
+        new = st.text_input("New password (8 or more characters)", type="password", max_chars=128)
+        confirm = st.text_input("Confirm new password", type="password", max_chars=128)
+        submit = st.form_submit_button("Change password")
+    if not submit:
+        return
+    if not current or len(new) < 8 or new != confirm or current == new:
+        st.error("Enter your current password and a different new password of at least 8 characters. Both new passwords must match.")
+        return
+    if time.monotonic() < st.session_state.get("_ffl_change_next", 0):
+        st.error("Please wait a moment before trying again.")
+        return
+    st.session_state["_ffl_change_next"] = time.monotonic() + 2
+    try:
+        db, lock = database()
+        with lock:
+            ok = change_password(db, user["id"], current, new, hash_password)
+    except Exception:
+        devices.initialize_devices.clear()
+        st.error("Could not change your password. Please try again shortly.")
+        return
+    if not ok:
+        st.error("Incorrect current password. If you forgot it, sign out and use Forgot password.")
+        return
+    # The trigger revoked reset codes and remembered logins.
+    st.session_state.clear()
+    st.session_state.user = None
+    st.session_state["_sync_device"] = ""
+    st.success("Password changed. Please sign in again with your new password.")
+    st.button("Return to sign in", key="ffl_change_return")
+    st.stop()
+

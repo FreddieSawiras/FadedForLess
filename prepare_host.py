@@ -51,6 +51,19 @@ replace(r'^            with tab_signup:$', '''                with st.expander("
                     password_recovery.render(ADMIN_EMAIL, _send_email_raw, email_wrapper, hash_password, email_is_configured)
 
             with tab_signup:''')
+
+# Add change password to the customer-only Settings section.
+settings_start = src.index("def render_settings():")
+settings_end = src.index("# STYLE PAGE - customers take one photo", settings_start)
+settings = src[settings_start:settings_end]
+anchor = """    st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)"""
+assert settings.count(anchor) == 1
+settings = settings.replace(anchor, """        import password_recovery
+        password_recovery.render_change(user, hash_password)
+
+""" + anchor)
+src = src[:settings_start] + settings + src[settings_end:]
+
 compile(src, "customer_app.py", "exec")
 Path("customer_app.py").write_text(src, encoding="utf-8")
 Path("hosted.py").write_text('''import streamlit as st
@@ -126,3 +139,36 @@ def check_recovery():
     db.close()
     print("Password recovery tests passed: expiry, resend, one-time code, owner exclusion, account isolation and saved login revocation.")
 check_recovery()
+
+
+def check_password_change():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY,name,email,phone,profile_pic,salt,password_hash)")
+    import secrets
+    def hashed(p, salt=None):
+        salt = salt or secrets.token_hex(16)
+        return salt, hashlib.pbkdf2_hmac("sha256", p.encode(), bytes.fromhex(salt), 120000).hex()
+    salt, old = hashed("old-password")
+    db.execute("INSERT INTO users VALUES (1,'Test','test@example.org',NULL,NULL,?,?)", (salt,old))
+    db.execute("INSERT INTO users VALUES (2,'Other','other@example.org',NULL,NULL,?,?)", (salt,old))
+    db.execute(dl.SCHEMA)
+    recovery.setup(db)
+    token = dl.issue(db, 1, 1000)
+    other = dl.issue(db, 2, 1000)
+    code = recovery.issue(db, "test@example.org", 1000, "owner@example.org")[1]
+    assert not recovery.change_password(db, 1, "wrong-password", "new-password", hashed)
+    assert not recovery.change_password(db, None, "old-password", "new-password", hashed)
+    assert not recovery.change_password(db, 1, "old-password", "short", hashed)
+    assert recovery.change_password(db, 1, "old-password", "new-password", hashed)
+    new_salt, new_hash = db.execute("SELECT salt,password_hash FROM users WHERE id=1").fetchone()
+    assert new_salt != salt and hashed("new-password", new_salt)[1] == new_hash
+    assert not recovery.change_password(db, 1, "old-password", "another-password", hashed)
+    assert not recovery.consume(db, "test@example.org", code, "reset-password", 1001, hashed)
+    assert not dl.lookup(db, dl.digest(token), 1001)
+    assert dl.lookup(db, dl.digest(other), 1001)
+    assert db.execute("SELECT password_hash FROM users WHERE id=2").fetchone()[0] == old
+    db.close()
+    print("Password change tests passed: current password, new password, customer isolation, reset code and remembered login revocation.")
+
+check_password_change()
+
