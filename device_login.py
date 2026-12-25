@@ -1,5 +1,6 @@
-"""Customer-only, revocable device sessions. No passwords in cookies."""
+"""Owner and customer revocable device sessions. No passwords in cookies."""
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -14,6 +15,46 @@ TTL = 30 * 86400
 SCHEMA = """CREATE TABLE IF NOT EXISTS ffl_devices (
     digest TEXT PRIMARY KEY, customer INTEGER NOT NULL, expires INTEGER NOT NULL
 )"""
+
+# Owner devices are deliberately separate from customer devices. The generation
+# binds remembered owner logins to the current Render password without storing it.
+OWNER_PREFIX = "owner."
+OWNER_SCHEMA = """CREATE TABLE IF NOT EXISTS ffl_owner_devices (
+    digest TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL
+)"""
+
+
+def owner_generation(password, signing_secret):
+    return hmac.new(signing_secret.encode(), b"ffl-owner-session-v1\0" + password.encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def current_owner_generation():
+    return owner_generation(os.environ["BARBER_ADMIN_PASSWORD"],
+                            os.environ.get("MAIL_SECRET") or os.environ["TURSO_AUTH_TOKEN"])
+
+
+def owner_issue(db, now, generation):
+    token = OWNER_PREFIX + secrets.token_urlsafe(32)
+    db.execute("DELETE FROM ffl_owner_devices WHERE expires <= ? OR generation <> ?", (now,generation))
+    db.execute("INSERT INTO ffl_owner_devices(digest,generation,expires) VALUES (?,?,?)",
+               (digest(token),generation,now+TTL))
+    db.commit()
+    return token
+
+
+def owner_lookup(db, key, now, generation):
+    db.execute("DELETE FROM ffl_owner_devices WHERE expires <= ? OR generation <> ?", (now,generation))
+    row = db.execute("SELECT 1 FROM ffl_owner_devices WHERE digest=? AND generation=? AND expires>?",
+                     (key,generation,now)).fetchone()
+    db.commit()
+    return bool(row)
+
+
+def owner_revoke(db, key):
+    db.execute("DELETE FROM ffl_owner_devices WHERE digest=?", (key,))
+    db.commit()
+
 _grants = {}
 _lock = threading.Lock()
 
@@ -48,6 +89,7 @@ def initialize_devices():
     db = libsql.connect(database=os.environ["TURSO_DATABASE_URL"],
                         auth_token=os.environ["TURSO_AUTH_TOKEN"])
     db.execute(SCHEMA)
+    db.execute(OWNER_SCHEMA)
     db.commit()
     return db, threading.RLock()
 
@@ -84,7 +126,7 @@ routes = [Route("/ffl-device", exchange, methods=["POST"])]
 
 def sync_browser(token):
     ticket = grant(token)
-    destination = "/?page=Book+Now" if token else "/?page=Log+In"
+    destination = ("/?page=Your+Appointments" if token.startswith(OWNER_PREFIX) else "/?page=Book+Now") if token else "/?page=Log+In"
     st.html("""<div id="ffl-sync" style="color:#d4af37;padding:2rem">Updating sign-in...</div>
     <script>
     (async () => {
@@ -103,7 +145,8 @@ def sync_browser(token):
     st.stop()
 
 
-def restore():
+
+def restore(admin_email):
     state = st.session_state
     if "_sync_device" in state:
         sync_browser(state.pop("_sync_device"))
@@ -112,32 +155,44 @@ def restore():
         token = st.context.cookies.get(COOKIE)
         if token:
             state["_device_key"] = digest(token)
+            state["_device_owner"] = token.startswith(OWNER_PREFIX)
     key = state.get("_device_key")
     if not key:
         return
+    is_owner = state.get("_device_owner", False)
     try:
         db, lock = initialize_devices()
         with lock:
-            row = lookup(db, key, int(time.time()))
+            if is_owner:
+                row = owner_lookup(db, key, int(time.time()), current_owner_generation())
+            else:
+                row = lookup(db, key, int(time.time()))
     except Exception:
         initialize_devices.clear()
         st.error("Could not check your saved login. Refresh to retry.")
         st.stop()
-    if row is None:
+    if not row:
         state.clear()
         state.user = None
         return
-    state.user = dict(zip(("id","name","email","phone","profile_pic"), row))
-    state.user["is_admin"] = False
+    if is_owner:
+        state.user = {"id": None, "name": "Freddie", "email": admin_email,
+                      "phone": None, "is_admin": True}
+    else:
+        state.user = dict(zip(("id","name","email","phone","profile_pic"), row))
+        state.user["is_admin"] = False
 
 
 def remember(user, enabled):
-    if not enabled or user.get("is_admin") or user.get("id") is None:
+    if not enabled or (not user.get("is_admin") and user.get("id") is None):
         return
     try:
         db, lock = initialize_devices()
         with lock:
-            token = issue(db, user["id"], int(time.time()))
+            if user.get("is_admin"):
+                token = owner_issue(db, int(time.time()), current_owner_generation())
+            else:
+                token = issue(db, user["id"], int(time.time()))
         st.session_state["_sync_device"] = token
     except Exception:
         initialize_devices.clear()
@@ -151,7 +206,10 @@ def logout():
         try:
             db, lock = initialize_devices()
             with lock:
-                revoke(db, key)
+                if state.get("_device_owner", False):
+                    owner_revoke(db, key)
+                else:
+                    revoke(db, key)
         except Exception:
             initialize_devices.clear()
             st.error("Could not sign out. Please retry before leaving this device.")
@@ -160,3 +218,4 @@ def logout():
     state.user = None
     state["_sync_device"] = ""
     st.rerun()
+

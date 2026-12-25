@@ -32,13 +32,16 @@ replace(r"^        msg = EmailMessage\(\)", '''        if os.getenv("MAIL_WEBHOO
 replace(r'^        return False, "Not configured: GMAIL_APP_PASSWORD.*', '        return False, "Configure the mail service in the hosting dashboard."')
 
 replace(r'^if "user" not in st.session_state:\n    st.session_state.user = None$', '''import device_login
-device_login.restore()
+device_login.restore(ADMIN_EMAIL)
 if st.session_state.pop("_device_warning", False):
     st.warning("Signed in for this visit only. This browser could not be remembered.")''')
 for form, label in (("login","Log In"), ("signup","Create Account")):
     button = f'                    submitted = st.form_submit_button("{label}")'
     replace("^" + re.escape(button) + "$",
-            f'                    save_device = st.checkbox("Keep me signed in for 30 days", value=True, key="remember_{form}", help="Customer accounts only. Uncheck on shared devices.")\n' + button)
+            f'                    save_device = st.checkbox("Keep me signed in for 30 days", value=True, key="remember_{form}", help="Only use on a trusted, private device. Uncheck on shared devices.")\n' + button)
+owner_login_anchor = '                            st.success("Welcome back, Freddie!")'
+assert src.count(owner_login_anchor) == 1
+src = src.replace(owner_login_anchor, '                            device_login.remember(st.session_state.user, save_device)\n' + owner_login_anchor)
 assignment = '                                st.session_state.user = user'
 assert src.count(assignment + '\n') == 2
 src = src.replace(assignment + '\n', assignment + '\n                                device_login.remember(user, save_device)\n')
@@ -172,4 +175,37 @@ def check_password_change():
 
 check_password_change()
 
+
+
+
+# Owner test uses fabricated passwords and isolated data only.
+def check_owner_devices():
+    db = sqlite3.connect(":memory:")
+    db.execute(dl.SCHEMA)
+    db.execute(dl.OWNER_SCHEMA)
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY,name,email,phone,profile_pic)")
+    db.execute("INSERT INTO users VALUES (1,'Test','test@example.org',NULL,NULL)")
+    g1 = dl.owner_generation("test-password-one","test-key")
+    g2 = dl.owner_generation("test-password-two","test-key")
+    assert g1 != g2
+    customer = dl.issue(db,1,100)
+    owner = dl.owner_issue(db,100,g1)
+    second = dl.owner_issue(db,100,g1)
+    assert owner.startswith(dl.OWNER_PREFIX)
+    assert dl.owner_lookup(db,dl.digest(owner),101,g1)
+    assert not dl.lookup(db,dl.digest(owner),101)
+    assert not dl.owner_lookup(db,dl.digest(customer),101,g1)
+    assert not dl.owner_lookup(db,dl.digest("owner.invalid"),101,g1)
+    dl.owner_revoke(db,dl.digest(second))
+    assert not dl.owner_lookup(db,dl.digest(second),101,g1)
+    assert not dl.owner_lookup(db,dl.digest(owner),102,g2)
+    assert not dl.owner_lookup(db,dl.digest(owner),103,g1)
+    new_owner = dl.owner_issue(db,103,g2)
+    assert dl.owner_lookup(db,dl.digest(new_owner),104,g2)
+    assert dl.lookup(db,dl.digest(customer),104)[0] == 1
+    assert not dl.owner_lookup(db,dl.digest(new_owner),103+dl.TTL,g2)
+    db.close()
+    print("Owner device tests passed: restore, expiry, isolation, sign-out, and password rotation.")
+
+check_owner_devices()
 
