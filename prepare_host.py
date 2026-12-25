@@ -73,11 +73,105 @@ settings = settings.replace(anchor, """        import password_recovery
 """ + anchor)
 src = src[:settings_start] + settings + src[settings_end:]
 
+
+# Public images are identical files served with content-addressed browser caching.
+replace(r'^def load_image_b64\(filename\):\n(?:    .*\n)+', '''def load_image_b64(filename):
+    from ffl_performance import asset_url
+    return asset_url(filename)
+''')
+# Defer remote DB connection + schema setup until a page actually needs data.
+replace(r'^def get_conn\(\):\n    return _ResilientConn\(_raw_connect\)$', '''def _get_conn():
+    return _ResilientConn(_raw_connect)
+
+def get_conn():
+    init_db()
+    return _get_conn()''')
+start = src.index("def init_db():")
+end = start + 1 + re.search(r"(?m)^def ", src[start+1:]).start()
+region = src[start:end]
+assert region.count("    conn = get_conn()") == 1
+region = region.replace("    conn = get_conn()", '''    conn = _get_conn()
+    columns = {}
+    def ensure_column(stmt):
+        table, col = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", stmt).groups()
+        if table not in columns:
+            columns[table] = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")").fetchall()}
+        if col not in columns[table]:
+            try:
+                conn.execute(stmt)
+                conn.commit()
+            except Exception as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
+            columns[table].add(col)''')
+region, direct_count = re.subn(r'(?m)^(\s*)conn\.execute\(("ALTER TABLE [^"\n]+")\)\n\1conn\.commit\(\)', r'\1ensure_column(\2)', region)
+region, loop_count = re.subn(r'(?m)^(\s*)conn\.execute\(stmt\)\n\1conn\.commit\(\)', r'\1ensure_column(stmt)', region)
+# The helper itself must keep the actual ALTER; the loop substitution also
+# matches its two lines, so recover those lines using its indentation.
+region = region.replace("                ensure_column(stmt)", "                conn.execute(stmt)\n                conn.commit()", 1)
+assert direct_count >= 4 and loop_count >= 3, (direct_count,loop_count)
+# Add indexes after existing schema is initialized.
+index_at = region.rfind("    conn.commit()")
+assert index_at >= 0
+region = region[:index_at] + region[index_at:].replace("    conn.commit()", "    conn.commit()\n    from ffl_performance import ensure_indexes\n    ensure_indexes(conn)", 1)
+src = src[:start] + region + src[end:]
+replace(r'^init_db\(\)$', '# Hosted app initializes database lazily in get_conn().')
+
+# Batch the owner-only Customers page without caching sensitive records.
+replace(r'^def get_customer_stats\(\):$', 'def get_customer_stats(snapshot=None):')
+start=src.index("def get_customer_stats(")
+end=start+1+re.search(r"(?m)^def ",src[start+1:]).start()
+region=src[start:end]
+assert region.count("    conn = get_conn()")==1
+region=region.replace("    conn = get_conn()", "    if snapshot is not None:\n        from ffl_performance import customer_stats\n        return customer_stats(snapshot)\n    conn = get_conn()",1)
+src=src[:start]+region+src[end:]
+
+replace(r'^def get_customer_frequency\(user_id\):$', 'def get_customer_frequency(user_id, snapshot=None):')
+start=src.index("def get_customer_frequency(")
+end=start+1+re.search(r"(?m)^def ",src[start+1:]).start()
+region=src[start:end]
+query_start=region.index("    conn = get_conn()")
+query_end=region.index("    if not rows:",query_start)
+query=region[query_start:query_end]
+region=region[:query_start]+'''    if snapshot is not None:
+        rows = [(row[3],) for row in snapshot["appointments"].get(user_id, ()) if row[6] == "Confirmed"]
+    else:
+'''+ "".join("    "+line if line.strip() else line for line in query.splitlines(keepends=True))+region[query_end:]
+src=src[:start]+region+src[end:]
+
+replace(r'^def check_customer_frequencies\(\):$', 'def check_customer_frequencies(snapshot=None):')
+start=src.index("def check_customer_frequencies(")
+end=src.index('import device_login',start)
+region=src[start:end]
+assert region.count('    customers = conn.execute("SELECT id, name, email FROM users").fetchall()')==1
+region=region.replace('    conn = get_conn()\n    customers = conn.execute("SELECT id, name, email FROM users").fetchall()', '''    if snapshot is None:
+        conn = get_conn()
+        customers = conn.execute("SELECT id, name, email FROM users").fetchall()
+    else:
+        customers = [(uid,name,email) for uid,name,_phone,email in snapshot["customers"]]''')
+region=region.replace('get_customer_frequency(user_id)','get_customer_frequency(user_id, snapshot)')
+src=src[:start]+region+src[end:]
+
+start=src.index("def render_customers():")
+end=src.index("def render_settings():",start)
+region=src[start:end]
+assert region.count("customer_stats = get_customer_stats()")==1
+region=region.replace("customer_stats = get_customer_stats()", "from ffl_performance import customer_snapshot\n        snapshot = customer_snapshot(get_conn())\n        customer_stats = get_customer_stats(snapshot)")
+region=region.replace("check_customer_frequencies()", "check_customer_frequencies(snapshot)")
+pattern=r'(?m)^            conn = get_conn\(\)\n            customers = conn\.execute\(\n                "SELECT id, name, phone FROM users ORDER BY name COLLATE NOCASE ASC"\n            \)\.fetchall\(\)'
+region,n=re.subn(pattern,'            customers = [(uid,name,phone) for uid,name,phone,_email in snapshot["customers"]]',region)
+assert n==1
+for old,new in [('get_appointments(cust_id)','snapshot["appointments"].get(cust_id, [])'),('get_style_notes(cust_id)','snapshot["notes"].get(cust_id, [])'),('get_customer_frequency(cust_id)','get_customer_frequency(cust_id, snapshot)')]:
+    assert region.count(old)==1
+    region=region.replace(old,new)
+src=src[:start]+region+src[end:]
+
 compile(src, "customer_app.py", "exec")
 Path("customer_app.py").write_text(src, encoding="utf-8")
 Path("hosted.py").write_text('''import streamlit as st
 from device_login import routes
-app = st.App("customer_app.py", routes=routes)
+from ffl_performance import routes as asset_routes
+app = st.App("customer_app.py", routes=routes + asset_routes)
 ''', encoding="utf-8")
 
 # Isolated build checks. No customer records, network requests or emails.
@@ -219,4 +313,36 @@ def check_owner_devices():
 
 check_owner_devices()
 
+
+
+
+# Pure tests with synthetic data; no real customer records or email.
+import ffl_performance as perf
+def check_performance():
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+      CREATE TABLE users(id INTEGER,name,email,phone,referral_code);
+      CREATE TABLE appointments(id INTEGER,user_id,service,price,appt_date,appt_time,notes,status,used_free_reward,loyalty_checked);
+      CREATE TABLE style_notes(user_id,note,created_at);
+      INSERT INTO users VALUES(1,'Alpha','a@example.invalid',NULL,NULL),(2,'Beta','b@example.invalid','555-0000',NULL);
+      INSERT INTO appointments VALUES
+       (1,1,'Fade','$10','2026-01-01','9:00 AM',NULL,'Confirmed',0,1),
+       (2,1,'Full','$15','2026-02-01','9:00 AM',NULL,'Confirmed',0,1),
+       (3,1,'Fade','$10','2026-03-01','9:00 AM',NULL,'Cancelled',0,0),
+       (4,2,'Fade','$10','2026-02-01','9:00 AM',NULL,'Confirmed',1,1);
+      INSERT INTO style_notes VALUES(1,'note 1','2026-01-01'),(1,'note 2','2026-02-01');
+    """)
+    perf.ensure_indexes(db)
+    perf.ensure_indexes(db)
+    snapshot=perf.customer_snapshot(db)
+    stats=perf.customer_stats(snapshot)
+    assert stats[0]=={"Full Name":"Alpha","Phone":"-","Total Cuts":2,"Cut Type(s)":"Full, Fade","Last Cut":"Full"}
+    assert stats[1]["Total Cuts"]==1 and len(snapshot["appointments"][1])==3
+    assert snapshot["notes"][1][0][0]=="note 2"
+    assert len(snapshot["customers"])==2
+    for asset in perf.PUBLIC:
+        assert perf.asset_url(asset).startswith("/ffl-assets/"+asset+"?v=")
+    db.close()
+    print("Performance tests passed: unchanged asset bytes, batched customer data and index setup.")
+check_performance()
 

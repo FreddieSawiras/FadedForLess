@@ -45,10 +45,11 @@ def owner_issue(db, now, generation):
 
 
 def owner_lookup(db, key, now, generation):
-    db.execute("DELETE FROM ffl_owner_devices WHERE expires <= ? OR generation <> ?", (now,generation))
     row = db.execute("SELECT 1 FROM ffl_owner_devices WHERE digest=? AND generation=? AND expires>?",
                      (key,generation,now)).fetchone()
-    db.commit()
+    if not row:
+        db.execute("DELETE FROM ffl_owner_devices WHERE expires <= ? OR generation <> ?", (now,generation))
+        db.commit()
     return bool(row)
 
 
@@ -219,5 +220,6 @@ def logout():
     state.user = None
     state["_sync_device"] = ""
     st.rerun()
+
 
 
