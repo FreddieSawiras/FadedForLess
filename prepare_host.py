@@ -38,7 +38,13 @@ if st.session_state.pop("_device_warning", False):
 for form, label in (("login","Log In"), ("signup","Create Account")):
     button = f'                    submitted = st.form_submit_button("{label}")'
     replace("^" + re.escape(button) + "$",
-            f'                    save_device = st.checkbox("Keep me signed in for 30 days", value=True, key="remember_{form}", help="Only use on a trusted, private device. Uncheck on shared devices.")\n' + button)
+            f'                    save_device = st.checkbox("Keep me signed in", value=True, key="remember_{form}", help="Owner: 365 days. Customers: 30 days. Only enable on a trusted, private device.")\n' + button)
+
+replace(r'^                    email = st.text_input\("Email", key="login_email"\)$',
+        '                    email = st.text_input("Email", key="login_email", autocomplete="username")')
+replace(r'^                    password = st.text_input\("Password", type="password", key="login_password"\)$',
+        '                    password = st.text_input("Password", type="password", key="login_password", autocomplete="current-password")')
+
 owner_login_anchor = '                            st.success("Welcome back, Freddie!")'
 assert src.count(owner_login_anchor) == 1
 src = src.replace(owner_login_anchor, '                            device_login.remember(st.session_state.user, save_device)\n' + owner_login_anchor)
@@ -104,6 +110,8 @@ def check_devices():
     assert post(ticket, "https://other.invalid").status_code == 403
     cookie = post(ticket).headers["set-cookie"].lower()
     assert all(p in cookie for p in ["httponly","secure","samesite=lax","max-age=2592000","path=/"])
+    owner_cookie = post(dl.grant("owner.test-token")).headers["set-cookie"].lower()
+    assert all(p in owner_cookie for p in ["httponly","secure","samesite=lax","max-age=31536000","path=/"])
     assert post(ticket).status_code == 403
     assert "max-age=0" in post(dl.grant("")).headers["set-cookie"].lower()
     print("Device login tests passed: restore, expiry, revocation, isolation, cookie flags and single-use exchange.")
@@ -203,9 +211,12 @@ def check_owner_devices():
     new_owner = dl.owner_issue(db,103,g2)
     assert dl.owner_lookup(db,dl.digest(new_owner),104,g2)
     assert dl.lookup(db,dl.digest(customer),104)[0] == 1
-    assert not dl.owner_lookup(db,dl.digest(new_owner),103+dl.TTL,g2)
+    assert dl.owner_lookup(db,dl.digest(new_owner),103+dl.TTL,g2)
+    assert dl.owner_lookup(db,dl.digest(new_owner),103+dl.OWNER_TTL-1,g2)
+    assert not dl.owner_lookup(db,dl.digest(new_owner),103+dl.OWNER_TTL,g2)
     db.close()
     print("Owner device tests passed: restore, expiry, isolation, sign-out, and password rotation.")
 
 check_owner_devices()
+
 

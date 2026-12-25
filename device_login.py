@@ -12,6 +12,7 @@ from starlette.routing import Route
 
 COOKIE = "__Host-ffl_device"
 TTL = 30 * 86400
+OWNER_TTL = 365 * 86400
 SCHEMA = """CREATE TABLE IF NOT EXISTS ffl_devices (
     digest TEXT PRIMARY KEY, customer INTEGER NOT NULL, expires INTEGER NOT NULL
 )"""
@@ -38,7 +39,7 @@ def owner_issue(db, now, generation):
     token = OWNER_PREFIX + secrets.token_urlsafe(32)
     db.execute("DELETE FROM ffl_owner_devices WHERE expires <= ? OR generation <> ?", (now,generation))
     db.execute("INSERT INTO ffl_owner_devices(digest,generation,expires) VALUES (?,?,?)",
-               (digest(token),generation,now+TTL))
+               (digest(token),generation,now+OWNER_TTL))
     db.commit()
     return token
 
@@ -117,7 +118,7 @@ async def exchange(request):
     token = item[1]
     response = Response(status_code=204, headers={"Cache-Control": "no-store"})
     response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="lax",
-                        path="/", max_age=TTL if token else 0)
+                        path="/", max_age=(OWNER_TTL if token.startswith(OWNER_PREFIX) else TTL) if token else 0)
     return response
 
 
@@ -218,4 +219,5 @@ def logout():
     state.user = None
     state["_sync_device"] = ""
     st.rerun()
+
 
