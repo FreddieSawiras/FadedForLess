@@ -54,7 +54,7 @@ replace(r'^            with tab_signup:$', '''                with st.expander("
 
 # Add change password to the customer-only Settings section.
 settings_start = src.index("def render_settings():")
-settings_end = src.index("# STYLE PAGE - customers take one photo", settings_start)
+settings_end = settings_start + 1 + re.search(r"(?m)^def ", src[settings_start + 1:]).start()
 settings = src[settings_start:settings_end]
 anchor = """    st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)"""
 assert settings.count(anchor) == 1
@@ -171,4 +171,5 @@ def check_password_change():
     print("Password change tests passed: current password, new password, customer isolation, reset code and remembered login revocation.")
 
 check_password_change()
+
 
