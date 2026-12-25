@@ -30,5 +30,61 @@ replace(r"^        msg = EmailMessage\(\)", '''        if os.getenv("MAIL_WEBHOO
             return False, "Mail service rejected the request"
         msg = EmailMessage()''')
 replace(r'^        return False, "Not configured: GMAIL_APP_PASSWORD.*', '        return False, "Configure the mail service in the hosting dashboard."')
-compile(src, "hosted.py", "exec")
-Path("hosted.py").write_text(src, encoding="utf-8")
+
+replace(r'^if "user" not in st.session_state:\n    st.session_state.user = None$', '''import device_login
+device_login.restore()
+if st.session_state.pop("_device_warning", False):
+    st.warning("Signed in for this visit only. This browser could not be remembered.")''')
+for form, label in (("login","Log In"), ("signup","Create Account")):
+    button = f'                    submitted = st.form_submit_button("{label}")'
+    replace("^" + re.escape(button) + "$",
+            f'                    save_device = st.checkbox("Keep me signed in for 30 days", value=True, key="remember_{form}", help="Customer accounts only. Uncheck on shared devices.")\n' + button)
+assignment = '                                st.session_state.user = user'
+assert src.count(assignment + '\n') == 2
+src = src.replace(assignment + '\n', assignment + '\n                                device_login.remember(user, save_device)\n')
+for indent in (16,24):
+    pad = " " * indent
+    replace("^" + pad + r"st\.session_state\.user = None\n" + pad + r"st\.rerun\(\)$", pad + "device_login.logout()")
+
+compile(src, "customer_app.py", "exec")
+Path("customer_app.py").write_text(src, encoding="utf-8")
+Path("hosted.py").write_text('''import streamlit as st
+from device_login import routes
+app = st.App("customer_app.py", routes=routes)
+''', encoding="utf-8")
+
+# Isolated build checks. No customer records, network requests or emails.
+import asyncio
+import sqlite3
+from starlette.requests import Request
+import device_login as dl
+
+def check_devices():
+    db = sqlite3.connect(":memory:")
+    db.execute(dl.SCHEMA)
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY,name,email,phone,profile_pic)")
+    db.execute("INSERT INTO users VALUES (1,'Test','test@example.org',NULL,NULL)")
+    a = dl.issue(db, 1, 100)
+    b = dl.issue(db, 1, 100)
+    assert dl.lookup(db, dl.digest(a), 101)[0] == 1
+    assert not dl.lookup(db, dl.digest(a), 100+dl.TTL)
+    assert not dl.lookup(db, dl.digest("unknown"), 101)
+    dl.revoke(db, dl.digest(a))
+    assert not dl.lookup(db, dl.digest(a), 101)
+    assert dl.lookup(db, dl.digest(b), 101)[0] == 1
+    db.close()
+    import os
+    origin = os.environ.setdefault("RENDER_EXTERNAL_URL","https://example.org").rstrip("/")
+    def post(ticket, url=origin):
+        return asyncio.run(dl.exchange(Request({"type":"http","method":"POST",
+            "headers":[(b"origin",url.encode()),(b"x-ffl-action",b"device"),
+                       (b"x-ffl-ticket",ticket.encode())]})))
+    ticket = dl.grant(b)
+    assert post(ticket, "https://other.invalid").status_code == 403
+    cookie = post(ticket).headers["set-cookie"].lower()
+    assert all(p in cookie for p in ["httponly","secure","samesite=lax","max-age=2592000","path=/"])
+    assert post(ticket).status_code == 403
+    assert "max-age=0" in post(dl.grant("")).headers["set-cookie"].lower()
+    print("Device login tests passed: restore, expiry, revocation, isolation, cookie flags and single-use exchange.")
+
+check_devices()
