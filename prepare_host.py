@@ -46,6 +46,11 @@ for indent in (16,24):
     pad = " " * indent
     replace("^" + pad + r"st\.session_state\.user = None\n" + pad + r"st\.rerun\(\)$", pad + "device_login.logout()")
 
+replace(r'^            with tab_signup:$', '''                with st.expander("Forgot password?"):
+                    import password_recovery
+                    password_recovery.render(ADMIN_EMAIL, _send_email_raw, email_wrapper, hash_password, email_is_configured)
+
+            with tab_signup:''')
 compile(src, "customer_app.py", "exec")
 Path("customer_app.py").write_text(src, encoding="utf-8")
 Path("hosted.py").write_text('''import streamlit as st
@@ -88,3 +93,36 @@ def check_devices():
     print("Device login tests passed: restore, expiry, revocation, isolation, cookie flags and single-use exchange.")
 
 check_devices()
+
+
+# Isolated reset flow test. Never connects to Turso or sends mail.
+import password_recovery as recovery
+import hashlib
+def check_recovery():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY,name,email,phone,profile_pic,salt,password_hash)")
+    db.execute("INSERT INTO users VALUES (1,'Test','test@example.org',NULL,NULL,'salt','old')")
+    db.execute("INSERT INTO users VALUES (2,'Other','other@example.org',NULL,NULL,'salt','other-secret')")
+    db.execute(dl.SCHEMA)
+    recovery.setup(db)
+    def hashed(p): return ("fresh",hashlib.sha256(p.encode()).hexdigest())
+    first = recovery.issue(db, "test@example.org", 1000, "owner@example.org")
+    assert first and first[0] == "test@example.org"
+    assert recovery.issue(db, "test@example.org", 1050, "owner@example.org") is None
+    assert recovery.issue(db, "unknown@example.org", 1000, "owner@example.org") is None
+    assert recovery.issue(db, "test@example.org", 1200, "test@example.org") is None
+    assert not recovery.consume(db,"other@example.org",first[1],"safe-password",1001,hashed)
+    assert not recovery.consume(db,"test@example.org",first[1],"safe-password",1900,hashed)
+    next_code = recovery.issue(db,"test@example.org",1901,"owner@example.org")[1]
+    assert not recovery.consume(db,"test@example.org",first[1],"safe-password",1902,hashed)
+    old_device = dl.issue(db,1,1901)
+    other_device = dl.issue(db,2,1901)
+    assert recovery.consume(db,"test@example.org",next_code,"safe-password",1902,hashed)
+    assert not recovery.consume(db,"test@example.org",next_code,"second-password",1903,hashed)
+    assert db.execute("SELECT password_hash FROM users WHERE id=1").fetchone()[0] == hashed("safe-password")[1]
+    assert db.execute("SELECT password_hash FROM users WHERE id=2").fetchone()[0] == "other-secret"
+    assert not dl.lookup(db,dl.digest(old_device),1903)
+    assert dl.lookup(db,dl.digest(other_device),1903)
+    db.close()
+    print("Password recovery tests passed: expiry, resend, one-time code, owner exclusion, account isolation and saved login revocation.")
+check_recovery()
