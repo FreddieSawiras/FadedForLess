@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: fadedforless
+    runtime: python
+    plan: free
+    region: virginia
+    buildCommand: pip install "streamlit>=1.45,<2" libsql && python prepare_host.py
+    startCommand: python -m streamlit run hosted.py --server.address=0.0.0.0 --server.port=$PORT --server.headless=true --server.fileWatcherType=none --browser.gatherUsageStats=false
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
+      - key: TZ
+        value: America/New_York
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: BARBER_ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MAIL_WEBHOOK
+        sync: false
+      - key: MAIL_SECRET
+        sync: false
