@@ -131,13 +131,19 @@ def check(page, outbox):
     expect(button("Dismiss")).to_be_visible()
     assert page.request.post(URL+"/ffl-jobs/punch-mail").status == 204
     assert page.request.post(URL+"/ffl-jobs/punch-mail?to=ignored").status == 400
-    money = page.locator('[class*="st-key-reminder_"] button').first
-    paid = page.locator('[class*="st-key-punch_"] button').first
+    card = page.locator('[class*="st-key-visit_card_"]').filter(has_text="Demo Visitor")
+    money = card.get_by_role("button").nth(1)
+    paid = card.get_by_role("button").first
+    expect(paid).to_contain_text("Check off")
     expect(money).to_contain_text("Unpaid")
     for width in (320,390):
         page.set_viewport_size({"width":width,"height":844})
-        for target in (paid, money, button("Dismiss")):
+        for target in (paid, money, card.get_by_role("button").last):
+            expect(target).to_be_visible()
+            target.scroll_into_view_if_needed()
             box = target.bounding_box()
+            print(width,target.inner_text(),box,flush=True)
+            assert box is not None
             assert box["x"] >= 0 and box["x"]+box["width"] <= width+1, box
             assert box["height"] >= 44
     money.click()

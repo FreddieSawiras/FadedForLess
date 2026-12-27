@@ -17,5 +17,6 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'streamlit>=1.58,<2' libsql playwright
       - run: python prepare_host.py
+      - run: python tests/test_punch_mail.py -v
       - run: python -m playwright install chromium
       - run: python tests/browser_check.py
