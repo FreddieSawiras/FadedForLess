@@ -3,6 +3,7 @@
 
 import streamlit as st
 import schedule as shop
+import punch_mail
 from html import escape
 from datetime import timezone
 import streamlit.components.v1 as components
@@ -340,6 +341,8 @@ def init_db():
         """
     )
     conn.commit()
+    punch_mail.setup(conn)
+    punch_mail.wake()
 
 
 # ----------------------------------------------------------------------------
@@ -355,7 +358,7 @@ def hash_password(password, salt=None):
     return salt, pw_hash
 
 
-REFERRAL_BONUS_CENTS = 1000  # $10 credit for both the new signup and the friend who referred them
+REFERRAL_BONUS_CENTS = punch_mail.BONUS
 
 
 def _generate_referral_code(name):
@@ -633,7 +636,7 @@ def get_referral_code(user_id):
     return code
 
 
-LOYALTY_CYCLE = 3  # every 3 checked cuts earns a free 4th
+LOYALTY_CYCLE = punch_mail.CYCLE
 
 
 def get_loyalty_state(user_id):
@@ -654,9 +657,11 @@ def _get_unchecked_appointments_cached():
     conn = get_conn()
     rows = conn.execute(
         """
-        SELECT a.id, a.service, a.price, a.appt_date, a.appt_time, u.id, u.name, a.used_free_reward, a.credit_applied_cents
+        SELECT a.id, a.service, a.price, a.appt_date, a.appt_time, u.id, u.name, a.used_free_reward,
+               a.credit_applied_cents, u.loyalty_punches, m.active, m.last_sent, m.attempts
         FROM appointments a
         JOIN users u ON u.id = a.user_id
+        LEFT JOIN ffl_punch_mail m ON m.appointment=a.id AND m.kind='payment'
         WHERE a.status = 'Confirmed' AND a.loyalty_checked = 0
         ORDER BY a.appt_date ASC, a.appt_time ASC
         """
@@ -668,136 +673,20 @@ def get_unchecked_appointments():
     return _get_unchecked_appointments_cached()
 
 
-def mark_loyalty_checked(appt_id, user_id):
+def _record_visit(appt_id, user_id):
     with shop.WRITE_LOCK:
-        return _punch_once(appt_id, user_id)
+        saved = punch_mail.check_off(get_conn(), appt_id, user_id, int(time.time()))
+        _get_unchecked_appointments_cached.clear()
+    if saved:
+        punch_mail.wake()
+    return saved
 
-def _punch_once(appt_id, user_id):
-    """Owner taps the check on one appointment: marks it punched, bumps
-    that customer's punch count, and — every LOYALTY_CYCLE punches — banks
-    a free cut and emails the customer a big "book it now" email about it.
-    An email also goes out on every regular punch (not just the free one),
-    so the customer always knows their card moved. This is also the moment
-    a pending referral gets paid out: if this is this customer's first-ever
-    checked haircut and they signed up with a referral code, that's real
-    proof the referred friend showed up, so both people get their $10 now
-    (see REFERRAL_BONUS_CENTS) instead of at signup. Does the whole
-    punch/reset/reward decision in ONE round trip (a single SELECT to read
-    the current count, then one combined UPDATE) instead of a separate
-    write-then-read-then-write-again sequence - down from up to 6 Turso
-    round trips to 3. Returns (reward_hit, referral_awarded)."""
-    conn = get_conn()
-    row = conn.execute(
-        "SELECT loyalty_punches, name, email, referred_by, referral_credit_awarded "
-        "FROM users WHERE id = ?",
-        (user_id,),
-    ).fetchone()
-    if not row or not conn.execute(
-        "SELECT 1 FROM appointments WHERE id=? AND user_id=? AND status='Confirmed' AND loyalty_checked=0",
-        (appt_id, user_id),
-    ).fetchone():
+
+def mark_loyalty_checked(appt_id, user_id):
+    saved = _record_visit(appt_id, user_id)
+    if not saved:
         return False, False
-    current_punches = row[0]
-    new_punches = current_punches + 1
-    reward_hit = new_punches >= LOYALTY_CYCLE
-
-    conn.execute("UPDATE appointments SET loyalty_checked = 1 WHERE id = ?", (appt_id,))
-    if reward_hit:
-        conn.execute(
-            "UPDATE users SET loyalty_punches = 0, loyalty_free_earned = loyalty_free_earned + 1 WHERE id = ?",
-            (user_id,),
-        )
-    else:
-        conn.execute("UPDATE users SET loyalty_punches = ? WHERE id = ?", (new_punches, user_id))
-    conn.commit()
-    _get_unchecked_appointments_cached.clear()
-
-    name, email, referred_by_code, credit_awarded = row[1], row[2], row[3], row[4]
-
-    # ---------- Pay out a pending referral, if this is the trigger ----------
-    referral_awarded = False
-    if referred_by_code and not credit_awarded:
-        referrer = conn.execute(
-            "SELECT id, name, email FROM users WHERE referral_code = ?", (referred_by_code,)
-        ).fetchone()
-        if referrer:
-            conn.execute(
-                "UPDATE users SET credit_cents = credit_cents + ? WHERE id = ?",
-                (REFERRAL_BONUS_CENTS, referrer[0]),
-            )
-            conn.execute(
-                "UPDATE users SET credit_cents = credit_cents + ?, referral_credit_awarded = 1 WHERE id = ?",
-                (REFERRAL_BONUS_CENTS, user_id),
-            )
-            conn.commit()
-            referral_awarded = True
-            send_email(
-                referrer[2],
-                "You earned $10 in referral credit!",
-                email_wrapper(
-                    f"<p>Hey {referrer[1]},</p>"
-                    f"<p>{name} - who signed up with your referral code - just came in for "
-                    f"their first haircut, so you've got <strong>$10 in credit</strong> toward "
-                    "your next visit.</p>"
-                    "<p>- FADEDFORLESS</p>"
-                ),
-                wait=True,
-            )
-            send_email(
-                email,
-                "You earned $10 in referral credit!",
-                email_wrapper(
-                    f"<p>Hey {name},</p>"
-                    "<p>Since this was your first haircut with us, the referral credit from "
-                    f"signing up is now yours - <strong>$10 in credit</strong> toward your next visit.</p>"
-                    "<p>- FADEDFORLESS</p>"
-                ),
-                wait=True,
-            )
-
-    # ---------- Punch email: every punch gets one, the free one gets a big one ----------
-    if reward_hit:
-        send_email(
-            email,
-            "🎉 Your Next Haircut is FREE - Book It Now!",
-            email_wrapper(
-                f"""
-                <p style="font-size:20px; text-align:center; margin:0 0 6px 0;">🎉</p>
-                <h2 style="color:#fafafa; text-align:center; margin:0 0 14px 0; font-size:22px;">
-                    You've Earned a FREE Haircut!
-                </h2>
-                <p>Hey {name},</p>
-                <p>You just hit {LOYALTY_CYCLE} cuts on your loyalty punch card - your next
-                haircut is completely on the house.</p>
-                <p style="text-align:center; margin:26px 0;">
-                    <a href="{BOOK_NOW_URL}" target="_blank"
-                       style="background:#f7f7f8; color:#0d0d0d; font-weight:700; text-decoration:none;
-                              padding:14px 32px; border-radius:8px; font-size:15px; display:inline-block;">
-                        Book Your Free Haircut Now
-                    </a>
-                </p>
-                <p style="font-size:13px; color:#b9b9c1;">Just mention it when you sit down in the chair.</p>
-                <p>- FADEDFORLESS</p>
-                """
-            ),
-            wait=True,
-        )
-    else:
-        remaining = LOYALTY_CYCLE - new_punches
-        plural = "s" if remaining != 1 else ""
-        send_email(
-            email,
-            f"Punch added - {new_punches}/{LOYALTY_CYCLE} on your loyalty card",
-            email_wrapper(
-                f"<p>Hey {name},</p>"
-                f"<p>Your loyalty punch card is now at <strong>{new_punches}/{LOYALTY_CYCLE}</strong> - "
-                f"{remaining} more cut{plural} until your next one is free.</p>"
-                "<p>- FADEDFORLESS</p>"
-            ),
-            wait=True,
-        )
-
-    return reward_hit, referral_awarded
+    return saved[0] == LOYALTY_CYCLE, saved[1] is not None
 
 
 def dismiss_loyalty_appt(appt_id):
@@ -2626,75 +2515,98 @@ def render_my_schedule():
 # the owner hasn't punched yet on the loyalty card. Checking one off bumps
 # that customer's loyalty count and drops it off this list.
 # ----------------------------------------------------------------------------
+def _select_punch(action, ident, uid, name):
+    # Process after the session and owner role have been restored on rerun.
+    st.session_state["_punch_request"] = (action, ident, uid, name)
+
+
+def _apply_punch(action, ident, uid, name):
+    if action == "paid":
+        saved = _record_visit(ident, uid)
+        if not saved:
+            st.info("That appointment has already been updated.")
+            return
+        progress, referral = saved
+        result = "Next cut free!" if progress == LOYALTY_CYCLE else f"{progress}/{LOYALTY_CYCLE} punches."
+        bonus = " Both referral credits added." if referral is not None else ""
+        st.success(f"Checked off {name}. {result}{bonus} Thank-you email queued.")
+    elif action in ("unpaid", "stop"):
+        enabled = action == "unpaid"
+        with shop.WRITE_LOCK:
+            changed = punch_mail.set_unpaid(get_conn(), ident, uid, enabled, int(time.time()))
+            _get_unchecked_appointments_cached.clear()
+        if not changed:
+            st.info("No change needed. Check the latest status below.")
+        elif enabled:
+            punch_mail.wake()
+            st.success(f"Marked {name} unpaid. Daily reminders are on.")
+        else:
+            st.success(f"Reminders stopped for {name}. No punch added.")
+    elif action == "dismiss":
+        dismiss_loyalty_appt(ident)
+        st.info(f"Dismissed {name} without a punch.")
+
+
 def render_admin_punches():
     user = st.session_state.user
     if not user or not user.get("is_admin"):
         st.warning("This page is only available to the shop owner.")
         return
-
-    raw_html(
-        """
-        <div class="section" style="padding-bottom:20px;">
-            <div class="booking-head">
-                <div class="eyebrow" style="justify-content:center;">Owner View</div>
-                <h2 class="section-title">Customer Punches</h2>
-                <div class="divider" style="margin-left:auto; margin-right:auto;"></div>
-                <p class="section-sub" style="margin:14px auto 0 auto;">
-                    Check off a haircut once it's done to add it to that customer's loyalty card.
-                    Every 3 punches earns their 4th cut free.
-                </p>
-            </div>
+    raw_html("""
+        <div class="section">
+          <div class="eyebrow">Owner</div>
+          <h2 class="section-title">Customer Punches</h2>
+          <p class="section-sub" style="margin:12px auto">
+            Check off a paid visit to add a punch. Three punches earn a free fourth cut.
+            Unpaid sends a reminder now and daily until you check off or stop it.
+          </p>
         </div>
-        """
-    )
-
-    mid = st.container(key="inner_panel")
-    with mid:
-        unchecked = get_unchecked_appointments()
-        if not unchecked:
-            raw_html(
-                """
-                <div class="appt-card" style="flex-direction:column; align-items:center; text-align:center; gap:6px; padding:36px 24px;">
-                    <div class="appt-service">You're all caught up! ✓</div>
-                    <p style="margin:6px 0 4px 0; color:#aaaab0;">No haircuts waiting to be checked off.</p>
-                </div>
-                """
-            )
-        else:
-            for appt_id, service, price, appt_date_str, appt_time_str, cust_user_id, cust_name, used_free_reward, discount in unchecked:
-                pretty_date = datetime.strptime(appt_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
-                meta_html = (
-                    f'<span class="gold-tag">{pretty_date} at {appt_time_str}</span> <span class="free-badge">FREE!</span>'
-                    if used_free_reward
-                    else f'<span class="gold-tag">{pretty_date} at {appt_time_str} · {amount_due(price, False, discount)}</span>'
-                )
-                raw_html(
-                    f"""
-                    <div class="appt-card">
-                        <div>
-                            <div class="appt-service">{cust_name} — {service}</div>
-                            <div class="appt-meta">{meta_html}</div>
-                        </div>
-                    </div>
-                    """
-                )
-                btn_check, btn_dismiss = st.columns([3, 1])
-                with btn_check:
-                    if st.button("✓ Check This Off", key=f"punch_{appt_id}", width="stretch"):
-                        with st.spinner("Updating loyalty card..."):
-                            reward_hit, referral_awarded = mark_loyalty_checked(appt_id, cust_user_id)
-                        if reward_hit:
-                            st.success(f"{cust_name} just earned a free haircut! An email went out to them.")
-                        if referral_awarded:
-                            st.success(f"Referral credit paid out - {cust_name} and their referrer each got $10.")
-                        st.rerun()
-                with btn_dismiss:
-                    if st.button("Dismiss", key=f"dismiss_{appt_id}", width="stretch", help="Remove from this list without counting it as a punch"):
-                        with st.spinner("Dismissing..."):
-                            dismiss_loyalty_appt(appt_id)
-                        st.rerun()
-
-    st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
+    """)
+    with st.container(key="inner_panel"):
+        request = st.session_state.pop("_punch_request", None)
+        if request:
+            _apply_punch(*request)
+        rows = sorted(get_unchecked_appointments(), key=lambda a: (not a[10], a[3], shop.minutes(a[4])))
+        if not rows:
+            raw_html("""<div class="appt-card" style="justify-content:center">
+                <div class="appt-service">All caught up</div>
+                <div class="appt-meta">No haircuts waiting to be checked off.</div></div>""")
+            return
+        unpaid = sum(bool(row[10]) for row in rows)
+        st.caption(f"{len(rows)} waiting  ·  {unpaid} unpaid")
+        for ident, service, price, day, label, uid, name, free, credit, progress, flagged, sent, failures in rows:
+            when = date.fromisoformat(day).strftime("%a, %b %d")
+            due = 0 if free else max(0, int(price[1:])*100 - (credit or 0))
+            state = ""
+            if flagged:
+                detail = ("Retry pending" if failures else
+                          datetime.fromtimestamp(sent, shop.SHOP).strftime("Last sent %b %d") if sent else "Queued")
+                state = f'<span class="due-tag">Unpaid · {detail}</span>'
+            circles = "".join(f'<i class="{"done" if i < progress else ""}"></i>' for i in range(LOYALTY_CYCLE))
+            with st.container(key=f"visit_card_{ident}"):
+                raw_html(f"""
+                    <div class="visit-head"><strong>{escape(name)}</strong>
+                    <b>{"Free" if free else format_cents(due)}</b></div>
+                    <div class="appt-meta">{escape(service)} · {when} · {escape(label)}</div>
+                    <div class="visit-progress">{circles} {progress}/{LOYALTY_CYCLE} punches {state}</div>
+                """)
+                left, right, more = st.columns([1.25,1.1,0.9],gap="small")
+                args = (ident, uid, name)
+                with left:
+                    st.button("Paid" if flagged else "Check off", icon=":material/check:",
+                              key=f"punch_{ident}", type="primary", width="stretch",
+                              on_click=_select_punch, args=("paid",*args))
+                with right:
+                    st.button("Stop" if flagged else "Unpaid", key=f"reminder_{ident}",
+                              icon=":material/notifications_off:" if flagged else ":material/money_off:",
+                              width="stretch", disabled=not due and not flagged,
+                              help="Stop future reminders without adding a punch" if flagged else
+                                   "Send a daily payment reminder" if due else "Nothing to collect",
+                              on_click=_select_punch, args=("stop" if flagged else "unpaid",*args))
+                with more:
+                    st.button("Dismiss", key=f"dismiss_{ident}", width="stretch",
+                              help="Remove without a punch and stop any payment reminders",
+                              on_click=_select_punch, args=("dismiss",*args))
 
 
 def render_customers():

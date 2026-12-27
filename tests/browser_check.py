@@ -129,8 +129,39 @@ def check(page, outbox):
     expect(page.get_by_text("Test style recommendation",exact=True)).to_be_visible()
     visit("Customer Punches", "Customer Punches")
     expect(button("Dismiss")).to_be_visible()
-    button("✓ Check This Off").click()
+    assert page.request.post(URL+"/ffl-jobs/punch-mail").status == 204
+    assert page.request.post(URL+"/ffl-jobs/punch-mail?to=ignored").status == 400
+    money = page.locator('[class*="st-key-reminder_"] button').first
+    paid = page.locator('[class*="st-key-punch_"] button').first
+    expect(money).to_contain_text("Unpaid")
+    for width in (320,390):
+        page.set_viewport_size({"width":width,"height":844})
+        for target in (paid, money, button("Dismiss")):
+            box = target.bounding_box()
+            assert box["x"] >= 0 and box["x"]+box["width"] <= width+1, box
+            assert box["height"] >= 44
+    money.click()
+    expect(paid).to_contain_text("Paid")
+    expect(money).to_contain_text("Stop")
+    def wait_mail(kind):
+        path = outbox.parent/kind
+        for _ in range(100):
+            if path.exists() and path.stat().st_size:
+                return path.read_text()
+            time.sleep(.1)
+        raise AssertionError(f"Missing {kind} in offline outbox")
+    assert "$15.00" in wait_mail("payment")
+    money.click()
+    expect(money).to_contain_text("Unpaid")
+    money.click()
+    expect(paid).to_contain_text("Paid")
+    start = time.monotonic()
+    paid.click()
     expect(page.get_by_text("No haircuts waiting",exact=False)).to_be_visible()
+    duration = time.monotonic()-start
+    print(f"Paid confirmation visible after {duration:.2f}s with delayed test mail")
+    assert duration < 4
+    assert "1/3 punches" in wait_mail("thanks")
     print("Owner calendar, notes, clients, hours, style and punch OK",flush=True)
     page.reload()
     expect(page.locator(".shortcuts")).to_be_visible()
@@ -188,12 +219,17 @@ if __name__ == "__main__":
         # Only replace the external HTTP transport in the disposable process.
         # No customer database, inbox, production keys or real photos are used.
         fixture = """
-import io, json, os, re, runpy, urllib.request
+import io, json, os, re, runpy, urllib.request, time
 from pathlib import Path
 def offline(request, **kwargs):
     data = json.loads(request.data)
     if request.full_url.startswith("https://script.google.com/macros/s/test/"):
         mail = json.loads(data["payload"])
+        if "payment reminder" in mail["subject"]:
+            (Path(os.environ["OUTBOX"]).parent/"payment").write_text(mail["html"])
+        if "Thanks for coming through" in mail["subject"]:
+            time.sleep(4)
+            (Path(os.environ["OUTBOX"]).parent/"thanks").write_text(mail["html"])
         if mail["subject"].startswith("Reset your"):
             Path(os.environ["OUTBOX"]).write_text(re.search("<strong>([^<]+)</strong>", mail["html"])[1])
         return io.BytesIO(b"sent")

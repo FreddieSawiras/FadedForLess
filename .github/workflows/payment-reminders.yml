@@ -1,0 +1,19 @@
+name: Check scheduled payment reminders
+on:
+  schedule:
+    # 11:17 AM Eastern in winter, 12:17 PM in summer. The later poll
+    # catches a missed run. The service enforces one reminder per local day.
+    - cron: '17 16,21 * * *'
+permissions: {}
+jobs:
+  due:
+    if: github.repository == 'FreddieSawiras/FadedForLess'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Ask the site to process mail already due
+        run: |
+          status=$(curl --silent --show-error --fail --max-time 90 --retry 2 \
+            --retry-delay 10 --request POST --output /dev/null --write-out '%{http_code}' \
+            https://fadedforless.onrender.com/ffl-jobs/punch-mail)
+          test "$status" = 204
