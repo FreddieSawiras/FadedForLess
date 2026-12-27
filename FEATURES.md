@@ -41,11 +41,19 @@ The comparison uses the [previous Render revision](https://github.com/FreddieSaw
 | Your Appointments | Monthly calendar, previous and next month, today marker, daily counts, day picker, daily schedule and expandable upcoming appointments. See names, contact details, notes, service, price and applied discounts. |
 | Appointment actions | Reschedule using available openings, abandon an edit, cancel with confirmation or keep the appointment |
 | Calendar downloads | Individual appointments, the full upcoming schedule, new or changed entries only, and forced full re-download. Calendar files use Eastern shop times converted to UTC and consistent visit IDs. |
-| Customer Punches | Queue of unchecked confirmed visits, check-off, dismiss without a punch, free-cut progress and one-time referral payouts |
+| Customer Punches | Unpaid visits first, balance after credit, punch progress, Check off, Unpaid, Paid, Stop and Dismiss. One-time referral credits still apply. |
 | Customers | Customer table with name, phone, total cuts, cut types and last cut. Expand each customer to see appointment history, statuses, frequency, overdue indicator and dated style recommendations. |
 | By the Numbers | Weekly, monthly and all-time cut totals, $10 and $15 breakdown, animated counters, revenue after credits and free cuts |
 | Style advisor | Back, side and top/front photos via camera or upload. Review thumbnails, retake one or all, request a cutting plan and ask follow-up questions. |
 | Settings | Check and recheck the database connection, review email configuration, set hours separately for all seven days, mark closures, validate hours and save the week together. |
+
+## Collecting payment in Customer Punches
+
+1. Tap **Check off** for a completed visit. It adds one punch and queues a personal thank-you with the new punch count and the number of cuts left. At three punches the email confirms the next cut is free.
+2. If payment is still due, tap **Unpaid** instead. This queues a reminder with the visit and outstanding balance, without awarding a punch. Free or fully credited appointments cannot be marked unpaid.
+3. When the customer pays, tap **Paid** once. This stops future reminders and checks off the visit. **Stop** turns reminders off without giving a punch. **Dismiss** removes the visit without giving a punch. Cancellation and rescheduling retire reminders for the old visit.
+
+The app saves the change and queues mail in the same database statement. A separate worker sends it and retries failed deliveries. Reminders become eligible again at 11 AM Eastern on the next calendar day. The scheduled GitHub workflow polls at 16:17 and 21:17 UTC to cover an idle server or a missed first run. The scheduler has no access to customer data. It can only wake the due-mail worker. A reminder already being delivered cannot be recalled.
 
 ## Notifications and background work
 

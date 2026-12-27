@@ -156,7 +156,8 @@ Path("customer_app.py").write_text(src, encoding="utf-8")
 Path("hosted.py").write_text('''import streamlit as st
 from device_login import routes
 from ffl_performance import routes as asset_routes
-app = st.App("customer_app.py", routes=routes + asset_routes)
+from punch_mail import scheduler_route
+app = st.App("customer_app.py", routes=routes + asset_routes + [scheduler_route()])
 ''', encoding="utf-8")
 
 # Isolated build checks. No customer records, network requests or emails.

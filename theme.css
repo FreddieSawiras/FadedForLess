@@ -60,3 +60,24 @@
 .stApp .stDownloadButton button{white-space:normal}
 .stApp .st-key-inner_panel .stButton button{padding:8px 12px}
 }
+[class*="st-key-visit_card_"]{margin-bottom:12px;border:1px solid #343439;border-radius:18px;padding:18px;background:#141416}
+.visit-head,.visit-progress{display:flex;align-items:center;gap:7px}
+.visit-head{justify-content:space-between;font-size:21px;letter-spacing:-.035em}
+.visit-head strong{min-width:0;overflow-wrap:anywhere}
+.visit-progress{flex-wrap:wrap;margin-top:14px;color:#c3c3ca;font-size:13px}
+.visit-progress i{width:13px;height:13px;border:1px solid #82828c;border-radius:50%}
+.visit-progress i.done{background:white;border-color:white}
+.due-tag{padding:4px 10px;border-radius:20px;background:#392a20;color:#ffd7ac;margin-left:auto}
+[class*="st-key-visit_card_"] [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:7px}
+[class*="st-key-visit_card_"] [data-testid=stColumn]{min-width:0!important}
+[class*="st-key-visit_card_"] [data-testid=stColumn]:first-child{flex:1.25 1 0!important}
+[class*="st-key-visit_card_"] [data-testid=stColumn]:nth-child(2){flex:1.1 1 0!important}
+[class*="st-key-visit_card_"] [data-testid=stColumn]:last-child{flex:0.9 1 0!important}
+.stApp .st-key-inner_panel [class*="st-key-visit_card_"] .stButton button{padding:6px 3px;gap:4px;min-height:48px}
+.stApp [class*="st-key-visit_card_"] .stButton button p{font-size:14px;white-space:nowrap}
+.stApp [class*="st-key-visit_card_"] button[kind=primary]:hover{background:#e0e0e2;color:black}
+@media(max-width:420px){
+  [class*="st-key-visit_card_"]{padding:13px 10px}
+  .stApp [class*="st-key-visit_card_"] .stButton button p{font-size:13px}
+  .stApp [class*="st-key-visit_card_"] [data-testid=stHorizontalBlock]{gap:4px}
+}
