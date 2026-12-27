@@ -35,6 +35,17 @@ def openings(conn, length, exclude=None, now=None, single=None):
         "WHERE status = 'Confirmed' AND appt_date BETWEEN ? AND ?",
         (start.isoformat(), end.isoformat())
     ).fetchall()
+    return openings_from_data(settings, rows, length, exclude, now, single)
+
+def openings_from_data(settings, rows, length, exclude=None, now=None, single=None):
+    """Compute slots from a snapshot without more database round trips."""
+    now = now or datetime.now(SHOP)
+    start = now.date()
+    end = start + timedelta(days=WINDOW)
+    if single and not start <= single <= end:
+        return {}
+    if single:
+        start = end = single
     taken = {}
     for day, label, price, ident in rows:
         if ident != exclude:
