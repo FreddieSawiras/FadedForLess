@@ -20,5 +20,7 @@ jobs:
       - run: python -m pip install 'streamlit>=1.58,<2' libsql
       - run: python tests/test_calendar_sync.py -v
       - run: python tests/test_punch_mail.py -v
+      - run: python tests/test_owner_schedule.py -v
+      - run: node tests/test_owner_panel.mjs
       - run: python prepare_host.py
-      - run: python -m py_compile app.py customer_app.py hosted.py calendar_sync.py
+      - run: python -m py_compile app.py customer_app.py hosted.py calendar_sync.py owner_panel.py schedule.py
