@@ -123,6 +123,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const menu=open=>{$('.drawer').hidden=!open;$('.burger').setAttribute('aria-expanded',open);$('.burger').innerHTML=icon(open?'close':'menu')};
  const jump=key=>{menu(false);if(page!=='Home'){store('jump',key);go('Home')}else $('.'+key)?.scrollIntoView({block:'start'})};
  const isPicking=page==='Book Now'&&(!a||d.moving);
+ const note=isPicking&&d.customer&&!d.moving?$('textarea')?.value:'';
  const content=page==='Home'?home():page==='Pricing'?pricing():page==='Book Now'?(isPicking?picker():pending()):'';
  const first=!store('opened');
  store('opened',true);
@@ -130,6 +131,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
  root.innerHTML=`<div class="progress" hidden></div>${first?`<div class="splash">${logo}</div>`:''}${head}<div class="notice wrap" role="status" hidden></div>${content}${content?footer:''}`;
  notice(d.message);
  if(isPicking){
+    if(note&&$('textarea')){$('textarea').value=note;$('textarea').closest('details').open=true}
     draw();
     if(choice.date&&choice.slot!=null&&slot==null&&!d.message&&!d.moving)notice('That time is no longer available. Choose another opening.');
     const input=$('input[type=date]');
@@ -162,7 +164,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
     if(t.photo!==undefined){const style=d.styles[+t.photo];$('dialog img').src=style.img;$('dialog h3').textContent=style.name;return $('dialog').showModal()}
     if(t.scroll)return $('.strip').scrollBy({left:+t.scroll*($('.strip button').clientWidth+16),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     if(t.service!==undefined||t.date||t.days){
-      if(t.days)offset+=+t.days;
+      if(t.days){slot=null;selectDay(openings()[offset+Number(t.days)])}
       else{if(t.service!==undefined)service=+t.service;slot=null;selectDay(t.date||day)}
       notice('');save();draw();
       if(t.date||t.days)$(t.date?'[data-date][aria-pressed=true]':'[data-days="'+t.days+'"]:not(:disabled)')?.focus({preventScroll:true});
