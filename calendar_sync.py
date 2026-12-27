@@ -64,7 +64,7 @@ def payload(appointment, name, price, day, label):
         "summary": f"{name} - {'Full Haircut' if full else 'Trim'}",
         "start": {"dateTime": start.isoformat(), "timeZone": ZONE},
         "end": {"dateTime": end.isoformat(), "timeZone": ZONE},
-        "visibility": "private",
+        "visibility": "default",
         "extendedProperties": {"private": {"fflSource": SOURCE, "fflAppointment": str(appointment)}},
     }
 
