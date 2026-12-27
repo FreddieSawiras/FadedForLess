@@ -81,6 +81,7 @@ class CalendarTests(unittest.TestCase):
         ident = sync.event_id(1)
         event = self.api.events[ident]
         self.assertEqual(event["summary"], "Example Customer - Full Haircut")
+        self.assertEqual(event["visibility"], "default")
         self.assertEqual(event["start"]["dateTime"], "2027-03-13T15:30:00-05:00")
         self.assertEqual(event["end"]["dateTime"], "2027-03-13T16:30:00-05:00")
         self.drain()
