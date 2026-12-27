@@ -2243,69 +2243,6 @@ def render_my_schedule():
         all_appts = get_all_appointments()
         active_appts = sorted((a for a in all_appts if a[6] == "Confirmed"), key=lambda a:(a[3],shop.minutes(a[4])))
 
-        today_iso = shop.today().isoformat()
-        upcoming_for_export = [a for a in active_appts if a[3] >= today_iso]
-        if upcoming_for_export:
-            # Only re-download appointments that are brand new or have
-            # changed (date/time/service/price/status/notes) since the last
-            # time this button was actually clicked — unchanged appointments
-            # the owner already has in their calendar app are skipped.
-            # get_calendar_export_state() reads what was included last time
-            # (stored in the settings table); see save_calendar_export_state
-            # below for how it's updated.
-            export_state = get_calendar_export_state()
-            new_or_changed = [
-                a for a in upcoming_for_export
-                if export_state.get(str(a[0])) != _appt_export_fingerprint(a)
-            ]
-            full_resync = st.session_state.pop("calendar_force_full_resync", False)
-            appts_to_export = upcoming_for_export if full_resync else new_or_changed
-
-            if appts_to_export:
-                calendar_events = [
-                    (
-                        f"{a[1]} - {a[7]} - FADEDFORLESS",
-                        a[3],
-                        a[4],
-                        a[2],
-                        f"Customer: {a[7]} ({a[8] or a[9] or ''})", a[0],
-                    )
-                    for a in appts_to_export
-                ]
-                label = (
-                    f"📅 Add Whole Calendar to Your Calendar ({len(appts_to_export)} appointments)"
-                    if full_resync or not export_state
-                    else f"📅 Add New/Changed Appointments ({len(appts_to_export)})"
-                )
-                clicked = st.download_button(
-                    label,
-                    data=build_ics_bytes_multi(calendar_events),
-                    file_name=f"fadedforless-schedule-{today_iso}.ics",
-                    mime="text/calendar",
-                    key="admin_ics_all",
-                    width="stretch",
-                )
-                if clicked:
-                    # Record every currently-upcoming appointment (not just
-                    # the ones in this particular file) as "known" at its
-                    # current fingerprint, so the next download only ever
-                    # picks up genuinely new bookings or later edits.
-                    new_state = {str(a[0]): _appt_export_fingerprint(a) for a in upcoming_for_export}
-                    save_calendar_export_state(new_state)
-                skipped = len(upcoming_for_export) - len(appts_to_export)
-                if not full_resync and export_state and skipped:
-                    st.caption(f"{skipped} unchanged appointment(s) already in your calendar were skipped.")
-            else:
-                st.markdown(
-                    '<p style="color:#aaaab0;">Your calendar is already up to date - no new or '
-                    'changed appointments since your last download.</p>',
-                    unsafe_allow_html=True,
-                )
-                if st.button("Re-download everything anyway", key="calendar_force_full_resync_btn"):
-                    st.session_state.calendar_force_full_resync = True
-                    st.rerun()
-            st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
-
         by_date = {}
         for appt in active_appts:
             by_date.setdefault(appt[3], []).append(appt)
@@ -2366,6 +2303,12 @@ def render_my_schedule():
             label_visibility="collapsed",
         )
         day_appts = by_date.get(picked_day.isoformat(), [])
+        editable_ids = {a[0] for a in day_appts if a[3] >= today.isoformat()}
+        if st.session_state.get("admin_editing_appt_id") not in editable_ids:
+            st.session_state.admin_editing_appt_id = None
+        if st.session_state.get("cancel_owner") not in editable_ids:
+            st.session_state.pop("cancel_owner", None)
+
         if not day_appts:
             st.markdown(
                 '<p style="color:#aaaab0;">No appointments booked for this day.</p>',
@@ -2375,44 +2318,11 @@ def render_my_schedule():
             for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward, discount in day_appts:
                 contact = cust_phone or cust_email or ""
                 price_bit = amount_due(price, used_free_reward, discount)
-                raw_html(
-                    f"""
-                    <div class="admin-appt-row">
-                        <div class="admin-appt-time">{appt_time_str}</div>
-                        <div style="flex:1; min-width:160px;">
-                            <div class="admin-appt-cust">{escape(cust_name)}</div>
-                            <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + escape(contact) if contact else ""}</span></div>
-                            {f'<div class="visit-notes">{escape(notes)}</div>' if notes else ""}
-                        </div>
-                    </div>
-                    """
-                )
-
-        st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
-        st.markdown("#### All Upcoming Appointments")
-        raw_html('<p style="color:#eeeef0; font-size:0.88rem; margin-top:-6px;">Change or cancel any customer\'s appointment right here.</p>')
-        upcoming = [a for a in active_appts if a[3] >= today.isoformat()]
-        if not upcoming:
-            st.markdown(
-                '<p style="color:#aaaab0;">Nothing upcoming.</p>',
-                unsafe_allow_html=True,
-            )
-        else:
-            if "admin_editing_appt_id" not in st.session_state:
-                st.session_state.admin_editing_appt_id = None
-
-            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward, discount in upcoming:
-                pretty_date = datetime.strptime(appt_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
-                contact = cust_phone or cust_email or ""
-                price_bit = amount_due(price, used_free_reward, discount)
-                # Collapsed by default — tap to expand and reveal the
-                # actions, instead of every row showing 3 buttons at once
-                # (which made a long list hard to scan/use).
-                with st.expander(f"{pretty_date} · {appt_time_str} — {cust_name} ({service})"):
+                with st.expander(f"{appt_time_str} — {cust_name} ({service})"):
                     raw_html(
                         f"""
                         <div class="admin-appt-row" style="margin-bottom:10px;">
-                            <div class="admin-appt-time">{pretty_date}<br>{appt_time_str}</div>
+                            <div class="admin-appt-time">{appt_time_str}</div>
                             <div style="flex:1; min-width:160px;">
                                 <div class="admin-appt-cust">{escape(cust_name)}</div>
                                 <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + escape(contact) if contact else ""}</span></div>
@@ -2421,40 +2331,38 @@ def render_my_schedule():
                         </div>
                         """
                     )
-                    if st.session_state.get("cancel_owner") == appt_id and st.button("Keep appointment", key=f"keep_{appt_id}"):
-                        st.session_state.pop("cancel_owner", None)
-                        st.rerun()
-                    btn_a, btn_b, btn_c = st.columns(3)
+                    if appt_id not in editable_ids:
+                        continue
+
+                    btn_a, btn_b = st.columns(2)
                     with btn_a:
-                        if st.button("Change Time", key=f"admin_change_{appt_id}"):
+                        if st.button("Change Time", key=f"admin_change_{appt_id}", width="stretch"):
+                            st.session_state.pop("cancel_owner", None)
                             st.session_state.admin_editing_appt_id = (
                                 None if st.session_state.admin_editing_appt_id == appt_id else appt_id
                             )
                             st.rerun()
                     with btn_b:
-                        if st.button("Cancel", key=f"admin_cancel_{appt_id}"):
+                        if st.button("Cancel", key=f"admin_cancel_{appt_id}", width="stretch"):
+                            st.session_state.admin_editing_appt_id = None
                             st.session_state.cancel_owner = appt_id
-                        if st.session_state.get("cancel_owner")==appt_id and st.button("Confirm cancellation",key=f"confirm_cancel_{appt_id}"):
-                            st.session_state.pop("cancel_owner",None)
+                            st.rerun()
+
+                    if st.session_state.get("cancel_owner") == appt_id:
+                        st.warning(f"Cancel {cust_name}'s appointment?")
+                        confirm_col, keep_col = st.columns(2)
+                        with confirm_col:
+                            confirm = st.button("Confirm cancellation", key=f"confirm_cancel_{appt_id}")
+                        with keep_col:
+                            keep = st.button("Keep appointment", key=f"keep_{appt_id}")
+                        if keep:
+                            st.session_state.pop("cancel_owner", None)
+                            st.rerun()
+                        if confirm:
+                            st.session_state.pop("cancel_owner", None)
                             with st.spinner("Cancelling..."):
                                 admin_cancel_appointment(appt_id)
                             st.rerun()
-                    with btn_c:
-                        st.download_button(
-                            "📅 Add to Calendar",
-                            data=build_ics_bytes(
-                                f"{service} - {cust_name} - FADEDFORLESS",
-                                appt_date_str,
-                                appt_time_str,
-                                price,
-                                visit_id=appt_id,
-                            description=f"Customer: {cust_name} ({contact})" if contact else f"Customer: {cust_name}",
-                            ),
-                            file_name=f"fadedforless-{appt_date_str}-{appt_time_str.replace(':', '').replace(' ', '')}.ics",
-                            mime="text/calendar",
-                            key=f"admin_ics_{appt_id}",
-                            width="stretch",
-                        )
 
                     if st.session_state.admin_editing_appt_id == appt_id:
                         # Not st.form — same reasoning as the customer reschedule:
@@ -2513,7 +2421,6 @@ def render_my_schedule():
                             if cancel_clicked:
                                 st.session_state.admin_editing_appt_id = None
                                 st.rerun()
-
     st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
 
 
