@@ -22,48 +22,65 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const bookLabel=d.admin?'Schedule':'Book now';
  const page=d.page;
  const insta=`<a href="${esc(d.instagram)}" target="_blank" rel="noopener">${icon('insta')} Instagram ${icon('up')}</a>`;
- const labels={'Pricing':'Services','Your Appointments':'Schedule','Customer Punches':'Punches','Customers':'Clients','Log In':'Sign in','Style':'Style advisor','Book Now':'Book now'};
+ const labels={'Pricing':'Pricing','Your Appointments':'Your appointments','Customer Punches':'Customer punches','Customers':'Customers','Log In':'Sign in','Style':'Style advisor','Book Now':'Book now'};
  const link=p=>`<button data-page="${p}" ${p===page?'aria-current="page"':''}>${labels[p]||p}</button>`;
  const nav=d.pages.filter(p=>p!=='Book Now' && p!=='Log In' && p!==bookPage);
  const book=`<button class="pill" data-page="${bookPage}">${bookLabel} ${icon('up')}</button>`;
  const brand=`<button data-page="Home" aria-label="FadedForLess home">${logo}</button>`;
+ const profile=guest?'':`<button class="who" data-page="Settings">${icon('user')} Hi, ${esc(d.firstName||'there')}</button>`;
+ const shortcuts=guest?'':`<div class="wrap shortcuts" aria-label="Account">${profile}${d.pages.filter(p=>!['Home','Pricing','Book Now'].includes(p)).map(link).join('')}${d.customer?link('Book Now'):''}<button data-do="logout">Sign out</button></div>`;
  const head=`<header><div class="wrap bar">${brand}
    <nav>${nav.map(link).join('')}${guest?'<button data-jump="work">Gallery</button><button data-jump="about">About</button>':''}</nav>
-   <div class="end">${guest?`<button class="signin" data-page="Log In">${icon('user')} Sign in</button>`:'<button class="signout" data-do="logout">Sign out</button>'}
+   <div class="end">${guest?`<button class="signin" aria-label="Sign in" data-page="Log In">${icon('user')} Sign in</button>`:'<button class="signout" data-do="logout">Sign out</button>'}
    ${page!==bookPage?book:`<button class="outline" data-page="Home">${icon('prev')} Home</button>`}
    <button class="burger" aria-expanded="false" aria-label="Menu" data-do="menu">${icon('menu')}</button></div></div>
-   <div class="drawer wrap" hidden>${nav.map(link).join('')}<button data-jump="work">Gallery</button><button data-jump="about">About</button>${guest?link('Log In'):'<button data-do="logout">Sign out</button>'}${insta}</div></header>`;
+   <div class="drawer wrap" hidden>${profile}${nav.map(link).join('')}${link(bookPage)}<button data-jump="work">Gallery</button><button data-jump="about">About</button>${guest?link('Log In'):'<button data-do="logout">Sign out</button>'}${insta}</div></header>${shortcuts}${page!==bookPage?`<button class="floating pill" hidden data-page="${bookPage}">${icon("calendar")} ${d.admin?"Schedule":"Book a cut"}</button>`:""}`;
  const footer=`<footer class="wrap">${brand}<span>FadedForLess</span>${insta}</footer>`;
  const cuts=()=>names.map((name,i)=>`<button class="cut" data-cut="${i}">
- <img src="${esc(d.styles[i?5:1].img)}" alt=""><span class="copy"><strong>${name}</strong><small>${duration[i]} · ${desc[i]}</small></span>
+ <img src="${esc(d.styles[i?5:1].img)}" alt=""><span class="copy"><strong>${name}</strong><small>${duration[i]} · ${desc[i]}</small>${i?'<small class="popular">Most popular</small>':''}</span>
  <b>${money(costs[i])}</b><span class="round">${icon('up')}</span></button>`).join('');
  const services=`<section class="wrap services"><div class="title"><h2>Services</h2><span>Pay at your appointment</span></div><div class="cuts">${d.styles?cuts():''}</div></section>`;
  const home=()=>`<section class="hero"><img class="hero-photo" fetchpriority="high" src="${esc(d.photo)}" alt="A close-up of a clipper blending a fade">
  <div class="wrap front"><div class="eyebrow">${shine} Barbering by Freddie</div>
  <h1>FADED<br>FOR LESS</h1>
  <p>Clean fades. Sharp trims. Cuts from $10.</p>
- <div class="actions"><button class="pill" data-page="${bookPage}">${d.admin?'View schedule':'Book a cut'} ${icon('arrow')}</button><button class="outline" data-jump="services">View services</button></div></div></section>
+ <div class="actions"><button class="pill" data-page="${bookPage}">${d.admin?'View schedule':'Book a cut'} ${icon('arrow')}</button><button class="outline" data-page="Pricing">View pricing</button></div></div></section>
  ${services}
  <section class="wrap work"><div class="title"><h2>Cut gallery</h2><div class="controls"><button class="round" data-scroll="-1" aria-label="Previous cuts">${icon('prev')}</button><button class="round" data-scroll="1" aria-label="More cuts">${icon('next')}</button></div></div>
- <div class="strip">${d.styles.map((s,i)=>`<button data-photo="${i}"><img src="${esc(s.img)}" loading="lazy" alt="${esc(s.name)}"><span>${esc(s.name)} ${icon('up')}</span></button>`).join('')}</div></section>
+ <div class="strip">${d.styles.map((s,i)=>`<button data-photo="${i}"><img src="${esc(s.img)}" loading="lazy" alt="${esc(s.name)}"><small class="gallery-tag">${esc(s.tag)}</small><span>${esc(s.name)} ${icon('up')}</span></button>`).join('')}</div></section>
  <section class="wrap about"><img alt="Freddie" loading="lazy" src="${esc(d.owner)}"><div><div class="eyebrow">${shine} Behind the chair</div>
- <h2>Meet Freddie</h2><p>I’ve spent four years learning how to get the details right, from a smooth blend to a sharp lineup. Bring a reference photo or tell me what you’d like to change. We’ll figure out the cut together.</p>${insta}</div></section>
+ <h2>Meet Freddie</h2><p>I’m 17 and I’ve spent four years behind the chair. I believe a clean haircut should be affordable. Bring a photo or tell me what you’d like to change and we’ll figure out the details together.</p><div class="qualities"><span>Four years of experience</span><span>Fair prices</span><span>Sharp lines</span><span>Unhurried appointments</span></div><a href="${esc(d.instagram)}" target="_blank" rel="noopener">${icon('insta')} Follow @fadedforless ${icon('up')}</a></div></section>
  <dialog aria-label="Haircut preview"><button class="round" data-do="close" aria-label="Close photo">${icon('close')}</button><img alt=""><h3></h3></dialog>`;
  const pricing=()=>`<main class="wrap pricing"><div class="eyebrow">${shine} Services & pricing</div><h2>Choose your cut</h2><p>Pick a service to see open times. Pay when you come in.</p><div class="cuts">${cuts()}</div>
  <section><h3>What’s included?</h3><div class="seg">${['Fade','Trim','Full haircut'].map((s,i)=>`<button data-compare="${i}">${s}</button>`).join('')}</div><div id="compare"></div></section></main>`;
- const history=()=>d.history?.length?`<details class="history"><summary>Appointment history (${d.history.length})</summary>${d.history.map(a=>`<div><span>${names[a.service]}<small>${esc(a.date)} · ${esc(a.time)}</small></span>${a.status==='Cancelled'?'Cancelled':money(a.total)}</div>`).join('')}</details>`:'';
+ const calendarLink=(v,cls='')=>v.calendar?`<a class="${cls}" download="fadedforless-${esc(v.date)}-${v.id}.ics" href="data:text/calendar;base64,${esc(v.calendar)}">${icon('calendar')} Add to calendar</a>`:'';
+ const visitDate=v=>fmt(v.date,{month:'short',day:'numeric',year:'numeric'})+' · '+esc(v.time)+' ET';
+ const charge=v=>v.reward?'Free haircut':money(v.total);
+ const visitRow=(v,manage=false)=>`<article><div class="split"><strong>${esc(v.name||names[v.service])}</strong><b>${charge(v)}</b></div>
+    <small>${visitDate(v)} · ${esc(v.status)}</small>
+    ${v.notes?`<p>${esc(v.notes)}</p>`:''}
+    <div class="split">${calendarLink(v)}${manage||v.status==='Confirmed'?`<button class="outline" data-manage="${v.id}">Manage</button>`:''}</div></article>`;
+ const history=()=>`<section class="history">
+    ${d.other?.length?`<h3>Other appointments</h3>${d.other.map(v=>visitRow(v,true)).join('')}`:''}
+    ${d.history?.length?`<details><summary>Past &amp; cancelled (${d.history.length})</summary>${d.history.map(v=>visitRow(v)).join('')}</details>`:d.customer&&!d.pending?'<p>No visits yet. Your appointments will appear here.</p>':''}
+    </section>`;
  const a=d.pending;
- const pending=()=>`<main class="wrap narrow"><div class="eyebrow">${shine} Your appointment</div><h2>You're booked</h2>
- <section class="ticket"><h3>${fmt(a.date,{weekday:'long',month:'short',day:'numeric'})}</h3><p>${esc(a.time)} ET · ${duration[a.service]}</p><div class="split"><strong>${names[a.service]}</strong><b>${money(a.total)}</b></div>
- <a class="pill" download="fadedforless-${esc(a.date)}.ics" href="data:text/calendar;base64,${esc(a.calendar)}">${icon('calendar')} Add to calendar</a>
+ const justBooked=d.message==='Appointment booked.';
+ const pending=()=>`<main class="wrap narrow">
+ ${justBooked?`<div class="celebrate" role="status">${icon('check')}<div><strong>Appointment booked!</strong><small>${names[a.service]} · ${visitDate(a)}</small></div></div>`:''}
+ <div class="eyebrow">${shine} ${a.checked?'Appointment history':a.date<d.today?'Awaiting check-off':'Upcoming'} · Confirmed</div><h2>${a.checked?'Visit details':'You’re booked'}</h2>
+ <section class="ticket"><h3>${fmt(a.date,{weekday:'long',month:'short',day:'numeric'})}</h3><p>${esc(a.time)} ET · ${duration[a.service]}</p><div class="split"><strong>${esc(a.name||names[a.service])}</strong><b>${charge(a)}</b></div>
+ ${a.credit?`<p>${money(a.credit)} referral credit applied</p>`:''}
+ ${a.notes?`<p class="visit-note">${esc(a.notes)}</p>`:''}
+ ${calendarLink(a,'pill')}
  <div class="split"><button data-do="move">Change time</button><button data-do="ask">Cancel appointment</button></div>
  <div id="ask" hidden><p>Cancel this appointment and release your time?</p><div class="split"><button class="outline" data-do="keep">Keep it</button><button class="pill" data-do="cancel">Yes, cancel</button></div></div></section>
- <p>You can book again once Freddie checks off your visit.</p>${history()}</main>`;
+ ${a.checked?'<button class="outline" data-do="visits">Back to appointments</button>':'<p>You can book again once Freddie checks off your visit.</p>'}${history()}</main>`;
  const store=(key,value)=>{try{if(value===undefined)return JSON.parse(sessionStorage.getItem('ffl:'+key));if(value===null)sessionStorage.removeItem('ffl:'+key);else sessionStorage.setItem('ffl:'+key,JSON.stringify(value))}catch{}};
  let choice=store('choice')||{};
  if(Date.now()-choice.saved>1800000 || d.admin || a && !d.moving){store('choice',null); choice={}}
  let service=d.moving?a.service:choice.service===1?1:0;
- let day=choice.date, slot=choice.slot, offset=0, apply=true, busy=false;
+ let day=choice.date, slot=choice.slot, offset=0, apply=choice.apply!==false, busy=false;
  if(d.moving && choice.id!==a.id){day=a.date;slot=null}
  const openings=()=>Object.keys(d.slots[service]).sort();
  const times=()=>d.slots[service][day]||[];
@@ -74,7 +91,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
     offset=Math.max(0,Math.floor(keys.indexOf(day)/5)*5);
  }
  const total=()=>d.moving?a.total:d.free?0:Math.max(0,costs[service]-(apply?d.credit:0));
- const save=()=>store('choice',{service,date:day,slot,saved:Date.now(),id:a?.id});
+ const save=()=>store('choice',{service,date:day,slot,apply,saved:Date.now(),id:a?.id});
  function picker(){
     selectDay(day);
     return `<main class="wrap booking"><div class="title"><h2>${d.moving?'Change time':'Book a cut'}</h2><button data-do="refresh" aria-label="Refresh availability">${icon('reload')} Refresh</button></div>
@@ -83,7 +100,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
     <div class="title dates-title"><h3>Available days</h3><label>${icon('calendar')} Calendar<input type="date" aria-label="Jump to date" min="${d.today}"></label></div>
     <div id="dates"></div><div id="times"></div>
     </div><aside><h3>${d.moving?'New time':'Your cut'}</h3><div id="summary" aria-live="polite"></div>
-    ${d.free?'<p>Your free haircut is applied.</p>':d.credit?`<label class="credit"><input type="checkbox" checked> Use ${money(d.credit)} referral credit</label>`:''}
+    ${d.free?'<p>Your free haircut is applied.</p>':d.credit?`<label class="credit"><input type="checkbox" ${apply?'checked':''}> Use referral credit (${money(d.credit)} available)</label>`:''}
     ${d.customer&&!d.moving?'<details><summary>Add a note</summary><textarea placeholder="What should Freddie know?" aria-label="Appointment note" maxlength="1000"></textarea></details>':''}
     <div id="submit"></div>
     ${guest?'<p>Sign in or create an account to confirm. Your selection carries over.</p>':'<p>All times Eastern · Pay in person</p>'}
@@ -94,6 +111,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
     const ready=times().includes(slot);
     $('#summary').innerHTML=`<div class="split"><strong>${names[service]}</strong><span>${duration[service]}</span></div>
       <p>${day?fmt(day):'No openings'}${ready?' · '+d.times[slot]+' ET':''}</p>
+      ${!d.moving&&apply&&d.credit&&!d.free?`<div class="split"><span>Credit applied</span><span>−${money(Math.min(d.credit,costs[service]))}</span></div>`:''}
       <div class="split total"><strong>Total</strong><b>${money(total())}</b></div>`;
     $('#submit').innerHTML=`<button class="pill" data-do="submit" ${ready?'':'disabled'}>${!ready?'Select a time':guest?'Sign in to book':d.moving?'Save new time':'Confirm appointment'} ${icon('arrow')}</button>`;
  }
@@ -107,7 +125,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
  }
  function compare(i){
     root.querySelectorAll('[data-compare]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.compare===i));
-    $('#compare').innerHTML=`<p>${['A smooth blend on the back and sides.','A tidy trim to keep your length and shape in check.','A blended fade, trim on top and a clean finish.'][i]}</p><button class="pill" data-cut="${i===2?1:0}">${bookLabel} · ${money(costs[i===2?1:0])} ${icon('arrow')}</button>`
+    $('#compare').innerHTML=`<p>${duration[i===2?1:0]+' · '+['A clean, blended fade on the back and sides. Trim sold separately.','A tidy trim to keep your length and shape. Fade sold separately.','A fade, trim, cleanup and finished styling.'][i]}</p><button class="pill" data-cut="${i===2?1:0}">${bookLabel} · ${money(costs[i===2?1:0])} ${icon('arrow')}</button>`
  }
  const notice=msg=>{const el=$('.notice');el.textContent=msg||'';el.hidden=!msg};
  const scrollTop=()=>{const main=document.querySelector('[data-testid="stMain"]');if(main)main.scrollTop=0;window.scrollTo(0,0)};
@@ -129,7 +147,13 @@ export default function({parentElement, data:d, setTriggerValue}) {
  store('opened',true);
  root.removeAttribute('aria-busy');
  root.innerHTML=`<div class="progress" hidden></div>${first?`<div class="splash">${logo}</div>`:''}${head}<div class="notice wrap" role="status" hidden></div>${content}${content?footer:''}`;
- notice(d.message);
+ root._bookingPin?.disconnect();
+ if(page!==bookPage && typeof IntersectionObserver!=='undefined'){
+    const pin=$('.floating');
+    root._bookingPin=new IntersectionObserver(([entry])=>{pin.hidden=entry.isIntersecting});
+    root._bookingPin.observe($('header'));
+ }
+ notice(justBooked&&a?null:d.message);
  if(isPicking){
     if(note&&$('textarea')){$('textarea').value=note;$('textarea').closest('details').open=true}
     draw();
@@ -145,7 +169,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
       notice(input.value===next?'':'No openings that day. Showing the next available date.');
     };
     input.onclick=()=>{try{input.showPicker()}catch{}};
-    if($('.credit input'))$('.credit input').onchange=e=>{apply=e.target.checked;summary()};
+    if($('.credit input'))$('.credit input').onchange=e=>{apply=e.target.checked;save();summary()};
  }
  if(page==='Pricing')compare(0);
  if(root.dataset.page!==page || d.message || d.moving || a)scrollTop();
@@ -158,10 +182,11 @@ export default function({parentElement, data:d, setTriggerValue}) {
     if(!b||b.disabled||busy)return;
     const t=b.dataset;
     if(t.page)return go(t.page);
+    if(t.manage)return send({type:'manage',id:Number(t.manage)});
     if(t.jump)return jump(t.jump);
     if(t.cut!==undefined){store('choice',{service:+t.cut,saved:Date.now()});return go(bookPage)}
     if(t.compare!==undefined)return compare(+t.compare);
-    if(t.photo!==undefined){const style=d.styles[+t.photo];$('dialog img').src=style.img;$('dialog h3').textContent=style.name;return $('dialog').showModal()}
+    if(t.photo!==undefined){const style=d.styles[+t.photo];$('dialog img').src=style.img;$('dialog img').alt=style.name;$('dialog h3').textContent=style.name;return $('dialog').showModal()}
     if(t.scroll)return $('.strip').scrollBy({left:+t.scroll*($('.strip button').clientWidth+16),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     if(t.service!==undefined||t.date||t.days){
       if(t.days){slot=null;selectDay(openings()[offset+Number(t.days)])}
@@ -187,7 +212,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
         save();
         if(guest)return go('Log In');
         return send({type:d.moving?'save':'book',id:a?.id??null,date:day,slot,service,credit:apply,total:total(),notes:$('textarea')?.value||''});
-      case 'cancel':case 'move':case 'back':case 'logout':case 'refresh':
+      case 'cancel':case 'move':case 'back':case 'visits':case 'logout':case 'refresh':
         return send({type:t.do,id:a?.id??null});
     }
  };
