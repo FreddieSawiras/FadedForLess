@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 URL = "http://127.0.0.1:8743"
 
-def check(page):
+def check(page, outbox):
     subprocess.run([sys.executable, "tests/check_features.py"], check=True)
     page.set_default_timeout(12000)
     expect.set_options(timeout=12000)
@@ -76,10 +76,17 @@ def check(page):
     visit("Style", "Your Virtual AI Consultation")
     page.get_by_text("Upload Photo", exact=True).click()
     page.locator('input[type=file]').set_input_files(ROOT/"assets"/"logo.png")
-    expect(button("Get My Recommendation")).to_be_visible()
+    button("Get My Recommendation").click()
+    expect(page.get_by_text("Test style recommendation",exact=True)).to_be_visible()
+    field("Ask a follow-up question").fill("Length?")
+    button("Send").click()
+    expect(page.get_by_text("Test style response",exact=True)).to_be_visible()
     visit("Settings", "Settings")
+    page.locator("input[type=file]").set_input_files(ROOT/"assets"/"logo.png")
+    expect(page.get_by_text("logo.png",exact=False).first).to_be_visible()
     field("Phone Number").fill("555-0199")
     button("Save Changes").click()
+    expect(page.locator('img[alt="Profile picture"]')).to_be_visible()
     expect(button("Change password")).to_be_visible()
     expect(field("Phone Number")).to_have_value("555-0199")
     page.locator('.shortcuts [data-do="logout"]').click()
@@ -92,13 +99,20 @@ def check(page):
     expect(page.locator(".cal-dow")).to_have_count(7)
     page.locator('[data-testid="stExpander"] summary').filter(has_text="Demo Visitor").first.click()
     expect(page.get_by_text("Leave length on top").last).to_be_visible()
-    expect(button("Change Time")).to_be_visible()
+    button("Change Time").click()
+    expect(button("Save New Time")).to_be_visible()
+    button("Nevermind").click()
+    expect(button("Save New Time")).to_have_count(0)
     expect(button("Cancel")).to_be_visible()
+    with page.expect_download() as exported:
+        page.get_by_text("Add Whole Calendar",exact=False).first.click()
+    assert "Demo Visitor" in exported.value.path().read_text()
     visit("Customers", "Customer Data")
     expect(page.get_by_text("Customer Details", exact=True)).to_be_visible()
     visit("Settings", "Settings")
     expect(page.get_by_text("Availability",exact=True)).to_be_visible()
-    expect(button("Save Availability")).to_be_visible()
+    button("Save Availability").click()
+    expect(page.get_by_text("Availability saved",exact=False)).to_be_visible()
     visit("Style", "Virtual AI Consultation — Owner Tool")
     for index in range(3):
         page.get_by_text("Upload Photo", exact=True).click()
@@ -111,19 +125,80 @@ def check(page):
     page.locator("input[type=file]").set_input_files(ROOT/"assets"/"logo.png")
     button("Use This Photo").click()
     expect(button("Get Cutting Plan")).to_be_visible()
+    button("Get Cutting Plan").click()
+    expect(page.get_by_text("Test style recommendation",exact=True)).to_be_visible()
     visit("Customer Punches", "Customer Punches")
     expect(button("Dismiss")).to_be_visible()
     button("✓ Check This Off").click()
     expect(page.get_by_text("No haircuts waiting",exact=False)).to_be_visible()
     print("Owner calendar, notes, clients, hours, style and punch OK",flush=True)
+    page.reload()
+    expect(page.locator(".shortcuts")).to_be_visible()
+    page.locator('.shortcuts [data-do="logout"]').click()
+    expect(page.get_by_role("tab",name="Log In")).to_be_visible()
+    page.get_by_text("Forgot password?",exact=True).click()
+    field("Your account email").fill("visitor@example.invalid")
+    button("Send verification code").click()
+    expect(page.get_by_text("If an account matches",exact=False)).to_be_visible()
+    for _ in range(100):
+        if outbox.exists() and outbox.stat().st_size:
+            break
+        time.sleep(.1)
+    field("Account email").fill("visitor@example.invalid")
+    field("Verification code").fill(outbox.read_text())
+    field("New password (8 or more characters)").fill("changed-password")
+    field("Confirm new password").fill("changed-password")
+    button("Reset password").click()
+    expect(page.get_by_text("Password reset.",exact=False)).to_be_visible()
+    def login(secret):
+        page.locator('.st-key-login_email input').fill("visitor@example.invalid")
+        page.locator('.st-key-login_password input').fill(secret)
+        button("Log In").click()
+        expect(page.locator("#times")).to_be_visible()
+    login("changed-password")
+    page.locator(".history summary").click()
+    expect(page.locator(".history")).to_contain_text("Leave length on top")
+    visit("Settings","Settings")
+    field("Current password").fill("changed-password")
+    field("New password (8 or more characters)").fill("another-example")
+    field("Confirm new password").fill("another-example")
+    button("Change password").click()
+    button("Return to sign in").click()
+    login("another-example")
+    page.locator("[data-slot]").first.click()
+    button("Confirm appointment").click()
+    button("Cancel appointment").click()
+    button("Yes, cancel").click()
+    expect(page.locator(".notice")).to_contain_text("Appointment cancelled")
+    print("Reset code, password change, new login, history and cancellation OK",flush=True)
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         env = dict(os.environ, RENDER_EXTERNAL_URL=URL, TURSO_DATABASE_URL=str(Path(tmp)/'test.db'),
                    TURSO_AUTH_TOKEN='test-only', BARBER_ADMIN_PASSWORD='owner-test-only',
                    BARBER_ADMIN_EMAIL='owner@example.invalid', GMAIL_APP_PASSWORD='',
-                   MAIL_WEBHOOK='', GEMINI_API_KEY='')
-        process = subprocess.Popen([sys.executable, "-m", "streamlit", "run", "hosted.py",
+                   MAIL_WEBHOOK='https://script.google.com/macros/s/test/exec', MAIL_SECRET='test-only',
+                   GEMINI_API_KEY='offline', OUTBOX=str(Path(tmp)/"sample-reset"))
+        # Only replace the external HTTP transport in the disposable process.
+        # No customer database, inbox, production keys or real photos are used.
+        fixture = """
+import io, json, os, re, runpy, urllib.request
+from pathlib import Path
+def offline(request, **kwargs):
+    data = json.loads(request.data)
+    if request.full_url.startswith("https://script.google.com/macros/s/test/"):
+        mail = json.loads(data["payload"])
+        if mail["subject"].startswith("Reset your"):
+            Path(os.environ["OUTBOX"]).write_text(re.search("<strong>([^<]+)</strong>", mail["html"])[1])
+        return io.BytesIO(b"sent")
+    if request.full_url.startswith("https://generativelanguage.googleapis.com/"):
+        reply = "Test style response" if len(data["contents"]) > 1 else "Test style recommendation"
+        return io.BytesIO(json.dumps({"candidates":[{"content":{"parts":[{"text":reply}]}}]}).encode())
+    raise RuntimeError("No external requests allowed in feature test")
+urllib.request.urlopen = offline
+runpy.run_module("streamlit", run_name="__main__")
+"""
+        process = subprocess.Popen([sys.executable, "-c", fixture, "run", "hosted.py",
             "--server.address=127.0.0.1", "--server.port=8743", "--server.headless=true",
             "--browser.gatherUsageStats=false"], cwd=ROOT, env=env)
         try:
@@ -137,7 +212,7 @@ if __name__ == "__main__":
             page = browser.new_page(viewport={"width":390,"height":844})
             page.on('pageerror', lambda error: print("Browser error", error))
             try:
-                check(page)
+                check(page, Path(env["OUTBOX"]))
             except Exception:
                 print(page.locator("body").inner_text()[:2500])
                 raise

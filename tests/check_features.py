@@ -180,3 +180,29 @@ for role,functions in [(None,['login']),(customer,['rewards','style','settings']
     for fn in functions:
         print('Screen:',fn)
         ns['render_'+fn]()
+# All settings use one statement. Keep the guest/service calendars consistent.
+hours={key:("10:00 AM","4:00 PM",False) for key in shop.WEEK}
+hours[shop.WEEK[(today+timedelta(days=2)).weekday()]]=("9:00 AM","5:00 PM",True)
+ns["save_weekly_hours"](hours)
+board=shop.board(db)
+assert (today+timedelta(days=2)).isoformat() not in board["slots"][0]
+testday=(today+timedelta(days=3)).isoformat()
+assert board["slots"][0][testday]==list(range(20,32))
+assert board["slots"][1][testday]==list(range(20,31))
+assert ns["amount_due"]("$15",False,1000)=="$5 due ($10 credit)"
+assert ns["amount_due"]("$15",True,0)=="FREE!"
+assert ns["amount_due"]("$10",False,0)=="$10"
+import reminder_worker
+outbox=[]
+reminder_worker.send_email=lambda *a: outbox.append(a) or True
+at=datetime.strptime(testday+" 10:00","%Y-%m-%d %H:%M")
+for person,status,done in [(1,"Cancelled",0),(2,"Confirmed",1),(3,"Confirmed",0)]:
+    db.execute("INSERT INTO appointments(user_id,service,price,appt_date,appt_time,status,loyalty_checked,created_at) VALUES(?,'Fade','$10',?,'11:00 AM',?,?,'test')",(person,testday,status,done))
+db.commit()
+assert reminder_worker.send_due(db,at-timedelta(minutes=6))==0
+assert reminder_worker.send_due(db,at)==1
+assert reminder_worker.send_due(db,at)==0
+assert len(outbox)==1 and outbox[0][0]=="friend@example.invalid"
+assert ns["admin_reschedule_appointment"](ns["get_pending_appointment"](3)[0],at.date(),"12:00 PM")[0]
+assert reminder_worker.send_due(db,at+timedelta(hours=1))==1
+print("Weekly hours, pricing, reminder window, exclusions, duplicate prevention and rescheduling passed")

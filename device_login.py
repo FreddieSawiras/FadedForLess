@@ -129,7 +129,15 @@ routes = [Route("/ffl-device", exchange, methods=["POST"])]
 def sync_browser(token):
     ticket = grant(token)
     destination = ("/?page=Your+Appointments" if token.startswith(OWNER_PREFIX) else "/?page=Book+Now") if token else "/?page=Log+In"
-    st.html("""<div id="ffl-sync" style="background:#080809;color:white;padding:3rem;text-align:center;font:16px Arial"><img style="display:block;margin:auto" width="92" alt="FFL" src="/ffl-assets/logo.png">Updating sign-in…</div>
+    st.html("""<style>
+    #ffl-sync{background:#080809;color:white;display:grid;justify-items:center;align-content:center;gap:14px;
+      text-align:center;font:16px Arial;position:fixed;inset:0;z-index:2000}
+    #ffl-sync .ring{border:2px solid #454546;border-top-color:white;border-radius:50%;width:22px;height:22px;
+      animation:ffl-wait .8s linear infinite}
+    @keyframes ffl-wait{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){#ffl-sync .ring{animation:none}}
+    </style><div id="ffl-sync" role="status"><img width="92" alt="FFL" src="/ffl-assets/logo.png">
+    <span class="ring" aria-hidden="true"></span>Updating sign-in…</div>
     <script>
     (async () => {
       try {
@@ -220,6 +228,3 @@ def logout():
     state.user = None
     state["_sync_device"] = ""
     st.rerun()
-
-
-

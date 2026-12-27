@@ -377,6 +377,14 @@ def format_cents(cents):
     return f"${cents / 100:.2f}".rstrip("0").rstrip(".") if cents % 100 == 0 else f"${cents / 100:.2f}"
 
 
+def amount_due(price, free, credit):
+    if free:
+        return "FREE!"
+    if credit:
+        return f"{format_cents(max(0, int(price[1:])*100-credit))} due ({format_cents(credit)} credit)"
+    return price
+
+
 def format_price_or_free(price, used_free_reward):
     """HTML for a price that shows the normal price struck through with a
     gold FREE! badge when this specific booking redeemed a loyalty
@@ -646,7 +654,7 @@ def _get_unchecked_appointments_cached():
     conn = get_conn()
     rows = conn.execute(
         """
-        SELECT a.id, a.service, a.price, a.appt_date, a.appt_time, u.id, u.name, a.used_free_reward
+        SELECT a.id, a.service, a.price, a.appt_date, a.appt_time, u.id, u.name, a.used_free_reward, a.credit_applied_cents
         FROM appointments a
         JOIN users u ON u.id = a.user_id
         WHERE a.status = 'Confirmed' AND a.loyalty_checked = 0
@@ -924,7 +932,7 @@ def _get_all_appointments_cached():
     rows = conn.execute(
         """
         SELECT a.id, a.service, a.price, a.appt_date, a.appt_time, a.notes, a.status,
-               u.name, u.phone, u.email, a.used_free_reward
+               u.name, u.phone, u.email, a.used_free_reward, a.credit_applied_cents
         FROM appointments a
         JOIN users u ON u.id = a.user_id
         ORDER BY a.appt_date ASC, a.appt_time ASC
@@ -1048,7 +1056,7 @@ def get_cut_revenue_stats():
     actually changed hands for it."""
     conn = get_conn()
     rows = conn.execute(
-        "SELECT price, appt_date, used_free_reward FROM appointments WHERE loyalty_checked = 1"
+        "SELECT price, appt_date, used_free_reward, credit_applied_cents FROM appointments WHERE loyalty_checked = 1 AND status='Confirmed'"
     ).fetchall()
 
     today = shop.today()
@@ -1061,8 +1069,8 @@ def get_cut_revenue_stats():
     buckets = {"week": empty_bucket(), "month": empty_bucket(), "all": empty_bucket()}
 
     price_to_cents = {"$10": 1000, "$15": 1500}
-    for price, appt_date_str, used_free_reward in rows:
-        cents = 0 if used_free_reward else price_to_cents.get(price, 0)
+    for price, appt_date_str, used_free_reward, credit in rows:
+        cents = 0 if used_free_reward else max(0,price_to_cents.get(price, 0) - (credit or 0))
         for key, start_iso in (("week", week_start_iso), ("month", month_start_iso), ("all", None)):
             if start_iso is None or appt_date_str >= start_iso:
                 b = buckets[key]
@@ -1216,7 +1224,10 @@ def render_cut_stats_widget(stats):
     }})();
     </script>
     """
-    components.html(html, height=430)
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=430)
+    else:
+        components.html(html, height=430)
 
 
 init_db()
@@ -1395,6 +1406,23 @@ WEEKDAYS = [
     ("mon", "Monday"), ("tue", "Tuesday"), ("wed", "Wednesday"),
     ("thu", "Thursday"), ("fri", "Friday"), ("sat", "Saturday"), ("sun", "Sunday"),
 ]
+
+
+def save_weekly_hours(hours):
+    """Update all seven days together so an opening never uses mixed hours."""
+    values = []
+    for key, _ in WEEKDAYS:
+        start, end, closed = hours[key]
+        for field, value in (("start", start), ("end", end), ("closed", "1" if closed else "0")):
+            values.extend((f"avail_{key}_{field}", value))
+    pairs = ",".join(["(?,?)"] * (len(values)//2))
+    with shop.WRITE_LOCK:
+        conn = get_conn()
+        conn.execute("INSERT INTO settings (key,value) VALUES " + pairs +
+                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value", tuple(values))
+        conn.commit()
+        _get_all_settings_cached.clear()
+        public_times.clear()
 
 
 def get_day_hours(weekday_key):
@@ -2173,7 +2201,7 @@ def render_login():
                     )
                     submitted = st.form_submit_button("Create Account")
                     if submitted:
-                        if not name or not email or not phone or not password:
+                        if not name.strip() or not email or not phone or not password:
                             st.error("Name, email, phone number, and password are all required.")
                         elif not EMAIL_RE.match(email):
                             st.error("Please enter a valid email address.")
@@ -2353,7 +2381,7 @@ def render_my_schedule():
                     file_name=f"fadedforless-schedule-{today_iso}.ics",
                     mime="text/calendar",
                     key="admin_ics_all",
-                    use_container_width=True,
+                    width="stretch",
                 )
                 if clicked:
                     # Record every currently-upcoming appointment (not just
@@ -2442,9 +2470,9 @@ def render_my_schedule():
                 unsafe_allow_html=True,
             )
         else:
-            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward in day_appts:
+            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward, discount in day_appts:
                 contact = cust_phone or cust_email or ""
-                price_bit = "FREE!" if used_free_reward else price
+                price_bit = amount_due(price, used_free_reward, discount)
                 raw_html(
                     f"""
                     <div class="admin-appt-row">
@@ -2471,10 +2499,10 @@ def render_my_schedule():
             if "admin_editing_appt_id" not in st.session_state:
                 st.session_state.admin_editing_appt_id = None
 
-            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward in upcoming:
+            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward, discount in upcoming:
                 pretty_date = datetime.strptime(appt_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
                 contact = cust_phone or cust_email or ""
-                price_bit = "FREE!" if used_free_reward else price
+                price_bit = amount_due(price, used_free_reward, discount)
                 # Collapsed by default — tap to expand and reveal the
                 # actions, instead of every row showing 3 buttons at once
                 # (which made a long list hard to scan/use).
@@ -2523,7 +2551,7 @@ def render_my_schedule():
                             file_name=f"fadedforless-{appt_date_str}-{appt_time_str.replace(':', '').replace(' ', '')}.ics",
                             mime="text/calendar",
                             key=f"admin_ics_{appt_id}",
-                            use_container_width=True,
+                            width="stretch",
                         )
 
                     if st.session_state.admin_editing_appt_id == appt_id:
@@ -2627,12 +2655,12 @@ def render_admin_punches():
                 """
             )
         else:
-            for appt_id, service, price, appt_date_str, appt_time_str, cust_user_id, cust_name, used_free_reward in unchecked:
+            for appt_id, service, price, appt_date_str, appt_time_str, cust_user_id, cust_name, used_free_reward, discount in unchecked:
                 pretty_date = datetime.strptime(appt_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
                 meta_html = (
                     f'<span class="gold-tag">{pretty_date} at {appt_time_str}</span> <span class="free-badge">FREE!</span>'
                     if used_free_reward
-                    else f'<span class="gold-tag">{pretty_date} at {appt_time_str} · {price}</span>'
+                    else f'<span class="gold-tag">{pretty_date} at {appt_time_str} · {amount_due(price, False, discount)}</span>'
                 )
                 raw_html(
                     f"""
@@ -2646,7 +2674,7 @@ def render_admin_punches():
                 )
                 btn_check, btn_dismiss = st.columns([3, 1])
                 with btn_check:
-                    if st.button("✓ Check This Off", key=f"punch_{appt_id}", use_container_width=True):
+                    if st.button("✓ Check This Off", key=f"punch_{appt_id}", width="stretch"):
                         with st.spinner("Updating loyalty card..."):
                             reward_hit, referral_awarded = mark_loyalty_checked(appt_id, cust_user_id)
                         if reward_hit:
@@ -2655,7 +2683,7 @@ def render_admin_punches():
                             st.success(f"Referral credit paid out - {cust_name} and their referrer each got $10.")
                         st.rerun()
                 with btn_dismiss:
-                    if st.button("Dismiss", key=f"dismiss_{appt_id}", use_container_width=True, help="Remove from this list without counting it as a punch"):
+                    if st.button("Dismiss", key=f"dismiss_{appt_id}", width="stretch", help="Remove from this list without counting it as a punch"):
                         with st.spinner("Dismissing..."):
                             dismiss_loyalty_appt(appt_id)
                         st.rerun()
@@ -2696,7 +2724,7 @@ def render_customers():
                 unsafe_allow_html=True,
             )
         else:
-            st.dataframe(customer_stats, use_container_width=True, hide_index=True)
+            st.dataframe(customer_stats, width="stretch", hide_index=True)
 
             st.markdown("<div style='height:32px;'></div>", unsafe_allow_html=True)
             st.markdown("#### Customer Details")
@@ -2881,11 +2909,7 @@ def render_settings():
                     st.error(f"Closing time has to be after opening time for: {', '.join(errors)}.")
                 else:
                     with st.spinner("Saving availability..."):
-                        for wd_key, wd_label in WEEKDAYS:
-                            d_start, d_end, d_closed = day_inputs[wd_key]
-                            set_setting(f"avail_{wd_key}_start", d_start)
-                            set_setting(f"avail_{wd_key}_end", d_end)
-                            set_setting(f"avail_{wd_key}_closed", "1" if d_closed else "0")
+                        save_weekly_hours(day_inputs)
                     st.session_state.avail_just_saved = True
                     st.rerun()
 
@@ -2971,7 +2995,7 @@ def render_style_chat():
             raw_html(
                 f"""
                 <div class="appt-card" style="background:rgba(235,235,238,0.08);">
-                    <p style="margin:0; color:#f4f4f4;">{msg['text']}</p>
+                    <p style="margin:0; color:#f4f4f4;">{escape(msg['text'])}</p>
                 </div>
                 """
             )
@@ -2979,7 +3003,7 @@ def render_style_chat():
             raw_html(
                 f"""
                 <div class="appt-card" style="flex-direction:column; align-items:flex-start;">
-                    <p style="margin:0; color:#f4f4f4;">{msg['text']}</p>
+                    <p style="margin:0; color:#f4f4f4;">{escape(msg['text'])}</p>
                 </div>
                 """
             )
@@ -2996,6 +3020,7 @@ def render_style_chat():
         else:
             st.error(reply)
             st.session_state.style_chat_history.pop()
+            return
         st.rerun()
 
 

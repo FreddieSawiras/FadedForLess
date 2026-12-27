@@ -13,21 +13,8 @@ replace(r"^ADMIN_PASSWORD = .*", 'ADMIN_PASSWORD = os.environ["BARBER_ADMIN_PASS
 replace(r"^SITE_URL = .*", 'SITE_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")')
 replace(r"^    return bool\(GMAIL_ADDRESS and GMAIL_APP_PASSWORD\)", '''    return bool((os.getenv("MAIL_WEBHOOK") and os.getenv("MAIL_SECRET")) or GMAIL_APP_PASSWORD)''')
 replace(r"^        msg = EmailMessage\(\)", '''        if os.getenv("MAIL_WEBHOOK"):
-            import urllib.request
-            import hmac
-            import uuid
-            url = os.environ["MAIL_WEBHOOK"]
-            if not url.startswith("https://script.google.com/macros/s/") or not url.endswith("/exec"):
-                return False, "Invalid mail deployment URL"
-            payload = json.dumps(dict(to=to_email, subject=subject, html=html_body,
-                                      nonce=uuid.uuid4().hex, ts=int(time.time())))
-            mac = hmac.new(os.environ["MAIL_SECRET"].encode(), payload.encode(), "sha256").hexdigest()
-            req = urllib.request.Request(url, data=json.dumps(dict(payload=payload, mac=mac)).encode(),
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=25) as response:
-                if response.read(128).strip() == b"sent":
-                    return True, ""
-            return False, "Mail service rejected the request"
+            from mail_delivery import send_webhook
+            return send_webhook(to_email, subject, html_body)
         msg = EmailMessage()''')
 replace(r'^        return False, "Not configured: GMAIL_APP_PASSWORD.*', '        return False, "Configure the mail service in the hosting dashboard."')
 
@@ -47,7 +34,7 @@ replace(r'^                    password = st.text_input\("Password", type="passw
 
 owner_login_anchor = '                            st.success("Welcome back, Freddie!")'
 assert src.count(owner_login_anchor) == 1
-src = src.replace(owner_login_anchor, '                            device_login.remember(st.session_state.user, save_device)\n' + owner_login_anchor)
+src = src.replace(owner_login_anchor, '                            with st.spinner("Logging in..."):\n                                device_login.remember(st.session_state.user, save_device)\n' + owner_login_anchor)
 assignment = '                                st.session_state.user = user'
 assert src.count(assignment + '\n') == 2
 src = src.replace(assignment + '\n', assignment + '\n                                device_login.remember(user, save_device)\n')
@@ -343,4 +330,3 @@ def check_performance():
     db.close()
     print("Performance tests passed: unchanged asset bytes, batched customer data and index setup.")
 check_performance()
-

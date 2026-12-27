@@ -50,6 +50,8 @@ That's it — leave it running and reminders will go out on their own.
 
 import os
 import sqlite3
+from html import escape
+from zoneinfo import ZoneInfo
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -85,6 +87,14 @@ def email_wrapper(inner_html):
 
 
 def send_email(to_email, subject, html_body):
+    if to_email and os.getenv("MAIL_WEBHOOK") and os.getenv("MAIL_SECRET"):
+        from mail_delivery import send_webhook
+        origin = os.environ.get("RENDER_EXTERNAL_URL", "https://fadedforless.onrender.com").rstrip("/")
+        try:
+            return send_webhook(to_email, subject, html_body.replace("cid:logo", origin+"/ffl-assets/logo.png"))[0]
+        except Exception:
+            print("[reminder_worker] Mail service unavailable.")
+            return False
     if not GMAIL_APP_PASSWORD or not to_email:
         print("[reminder_worker] Email not configured (GMAIL_APP_PASSWORD missing) — skipping send.")
         return False
@@ -110,19 +120,31 @@ def send_email(to_email, subject, html_body):
 
 
 def main():
-    if not os.path.exists(DB_PATH):
-        print(f"[reminder_worker] No database found at {DB_PATH} — is this file in the same folder as app.py?")
+    # The hosted app stores appointments in Turso. Keep local scheduler support.
+    if os.getenv("TURSO_DATABASE_URL"):
+        import libsql
+        conn = libsql.connect(database=os.environ["TURSO_DATABASE_URL"], auth_token=os.environ["TURSO_AUTH_TOKEN"])
+    elif os.path.exists(DB_PATH):
+        conn = sqlite3.connect(DB_PATH)
+    else:
+        print("[reminder_worker] No appointment database configured.")
         return
+    try:
+        send_due(conn, datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None))
+    finally:
+        conn.close()
 
-    conn = sqlite3.connect(DB_PATH)
-    now = datetime.now()
+
+def send_due(conn, now):
     window_start = now + timedelta(minutes=55)
     window_end = now + timedelta(minutes=65)
 
     rows = conn.execute(
         "SELECT a.id, a.service, a.appt_date, a.appt_time, u.name, u.email "
         "FROM appointments a JOIN users u ON u.id = a.user_id "
-        "WHERE a.status = 'Confirmed' AND a.reminder_sent = 0"
+        "WHERE a.status = 'Confirmed' AND a.reminder_sent = 0 AND a.loyalty_checked = 0 "
+        "AND a.appt_date BETWEEN ? AND ?",
+        (window_start.date().isoformat(), window_end.date().isoformat())
     ).fetchall()
 
     sent_count = 0
@@ -138,7 +160,7 @@ def main():
                 email,
                 "Reminder: Your appointment is in 1 hour - FADEDFORLESS",
                 email_wrapper(
-                    f"<p>Hey {name},</p>"
+                    f"<p>Hey {escape(name)},</p>"
                     f"<p>Just a heads up, your appointment is coming up:<br><strong>{pretty}</strong></p>"
                     "<p>See you soon!</p>"
                     "<p>- FADEDFORLESS</p>"
@@ -150,7 +172,7 @@ def main():
                 sent_count += 1
 
     print(f"[reminder_worker] Checked {len(rows)} upcoming appointment(s), sent {sent_count} reminder(s).")
-    conn.close()
+    return sent_count
 
 
 if __name__ == "__main__":
