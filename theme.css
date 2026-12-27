@@ -26,6 +26,9 @@
 .stApp [data-testid=stExpander] details{border-color:#36363b;border-radius:14px;background:#111113}
 .stApp [data-testid=stExpander] summary{min-height:48px}
 .stApp a{color:#fff}
+.visit-notes{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;color:white}
+.admin-appt-row,.appt-card{margin-block:8px}
+.st-key-inner_panel,.st-key-clients_panel{overflow-wrap:anywhere}
 .cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0}
 .cal-dow,.cal-cell{text-align:center;font-size:13px;color:#b5b5bb}
 .cal-cell{background:#171719;padding:10px 2px;border-radius:9px;min-height:62px}
@@ -53,5 +56,7 @@
 [class*=st-key-avail_row_] [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:6px}
 [class*=st-key-avail_row_] [data-testid=stColumn]{min-width:0!important;flex:1 1 0!important}
 .stApp [data-testid=stForm]{padding:16px}
-.footer{font-size:14px;gap:10px}
+.footer{font-size:14px;gap:10px;padding-bottom:calc(80px + env(safe-area-inset-bottom))}
+.stApp .stDownloadButton button{white-space:normal}
+.stApp .st-key-inner_panel .stButton button{padding:8px 12px}
 }

@@ -3,6 +3,7 @@
 
 import streamlit as st
 import schedule as shop
+from html import escape
 from datetime import timezone
 import streamlit.components.v1 as components
 import libsql
@@ -660,6 +661,10 @@ def get_unchecked_appointments():
 
 
 def mark_loyalty_checked(appt_id, user_id):
+    with shop.WRITE_LOCK:
+        return _punch_once(appt_id, user_id)
+
+def _punch_once(appt_id, user_id):
     """Owner taps the check on one appointment: marks it punched, bumps
     that customer's punch count, and — every LOYALTY_CYCLE punches — banks
     a free cut and emails the customer a big "book it now" email about it.
@@ -679,7 +684,12 @@ def mark_loyalty_checked(appt_id, user_id):
         "FROM users WHERE id = ?",
         (user_id,),
     ).fetchone()
-    current_punches = row[0] if row else 0
+    if not row or not conn.execute(
+        "SELECT 1 FROM appointments WHERE id=? AND user_id=? AND status='Confirmed' AND loyalty_checked=0",
+        (appt_id, user_id),
+    ).fetchone():
+        return False, False
+    current_punches = row[0]
     new_punches = current_punches + 1
     reward_hit = new_punches >= LOYALTY_CYCLE
 
@@ -693,9 +703,6 @@ def mark_loyalty_checked(appt_id, user_id):
         conn.execute("UPDATE users SET loyalty_punches = ? WHERE id = ?", (new_punches, user_id))
     conn.commit()
     _get_unchecked_appointments_cached.clear()
-
-    if not row:
-        return reward_hit, False
 
     name, email, referred_by_code, credit_awarded = row[1], row[2], row[3], row[4]
 
@@ -761,7 +768,7 @@ def mark_loyalty_checked(appt_id, user_id):
                         Book Your Free Haircut Now
                     </a>
                 </p>
-                <p style="font-size:13px; color:#b8b3a8;">Just mention it when you sit down in the chair.</p>
+                <p style="font-size:13px; color:#b9b9c1;">Just mention it when you sit down in the chair.</p>
                 <p>- FADEDFORLESS</p>
                 """
             ),
@@ -791,8 +798,9 @@ def dismiss_loyalty_appt(appt_id):
     accounted for elsewhere, or one that shouldn't be punched. Just drops
     it off the list."""
     conn = get_conn()
-    conn.execute("UPDATE appointments SET loyalty_checked = 1 WHERE id = ?", (appt_id,))
-    conn.commit()
+    with shop.WRITE_LOCK:
+        conn.execute("UPDATE appointments SET loyalty_checked = 1 WHERE id = ? AND status='Confirmed' AND loyalty_checked=0", (appt_id,))
+        conn.commit()
     _get_unchecked_appointments_cached.clear()
 
 
@@ -812,26 +820,32 @@ def get_appointments(user_id):
 
 
 def cancel_appointment(appt_id, user_id):
-    conn = get_conn()
-    row = conn.execute(
-        "SELECT a.service, a.appt_date, a.appt_time, u.name, u.email "
-        "FROM appointments a JOIN users u ON u.id = a.user_id "
-        "WHERE a.id = ? AND a.user_id = ?",
-        (appt_id, user_id),
-    ).fetchone()
-    conn.execute(
-        "UPDATE appointments SET status = 'Cancelled' WHERE id = ? AND user_id = ?",
-        (appt_id, user_id),
-    )
-    conn.commit()
-    public_times.clear()
-    _get_booked_slots_cached.clear()
-    _get_appointments_cached.clear()
-    _get_all_appointments_cached.clear()
-    _get_unchecked_appointments_cached.clear()
-    if row:
-        service, appt_date, appt_time, name, email = row
-        notify_cancel(name, email, service, appt_date, appt_time, by_owner=False)
+    return _cancel_visit(appt_id, user_id, by_owner=False)
+
+
+def _cancel_visit(appt_id, user_id, *, by_owner):
+    with shop.WRITE_LOCK:
+        conn = get_conn()
+        scope = "" if by_owner else " AND a.user_id = ?"
+        args = (appt_id,) if by_owner else (appt_id, user_id)
+        row = conn.execute(
+            "SELECT a.service,a.appt_date,a.appt_time,u.name,u.email,a.user_id,"
+            "a.credit_applied_cents,a.used_free_reward,a.loyalty_checked "
+            "FROM appointments a JOIN users u ON u.id=a.user_id "
+            "WHERE a.id=? AND a.status='Confirmed'" + scope, args
+        ).fetchone()
+        if not row:
+            return False
+        service, day, label, name, email, uid, credit, reward, checked = row
+        conn.execute("UPDATE appointments SET status='Cancelled' WHERE id=? AND status='Confirmed'", (appt_id,))
+        if not checked and (credit or reward):
+            conn.execute("UPDATE users SET credit_cents=credit_cents+?, "
+                         "loyalty_free_earned=loyalty_free_earned+? WHERE id=?",
+                         (credit or 0, int(bool(reward)), uid))
+        conn.commit()
+        refresh_schedule()
+    notify_cancel(name, email, service, day, label, by_owner=by_owner)
+    return True
 
 
 def reschedule_appointment(appt_id, user_id, new_date, new_time):
@@ -850,7 +864,7 @@ def reschedule_appointment(appt_id, user_id, new_date, new_time):
         (appt_id, user_id),
     ).fetchone()
     conn.execute(
-        "UPDATE appointments SET appt_date = ?, appt_time = ? WHERE id = ? AND user_id = ?",
+        "UPDATE appointments SET appt_date = ?, appt_time = ?, reminder_sent = 0 WHERE id = ? AND user_id = ?",
         (new_date.isoformat(), new_time, appt_id, user_id),
     )
     conn.commit()
@@ -866,27 +880,7 @@ def reschedule_appointment(appt_id, user_id, new_date, new_time):
 
 
 def admin_cancel_appointment(appt_id):
-    """Owner-only cancel — not scoped to a single user_id, since the owner
-    manages every customer's bookings."""
-    conn = get_conn()
-    row = conn.execute(
-        "SELECT a.service, a.appt_date, a.appt_time, u.name, u.email "
-        "FROM appointments a JOIN users u ON u.id = a.user_id WHERE a.id = ?",
-        (appt_id,),
-    ).fetchone()
-    conn.execute(
-        "UPDATE appointments SET status = 'Cancelled' WHERE id = ?",
-        (appt_id,),
-    )
-    conn.commit()
-    public_times.clear()
-    _get_booked_slots_cached.clear()
-    _get_appointments_cached.clear()
-    _get_all_appointments_cached.clear()
-    _get_unchecked_appointments_cached.clear()
-    if row:
-        service, appt_date, appt_time, name, email = row
-        notify_cancel(name, email, service, appt_date, appt_time, by_owner=True)
+    return _cancel_visit(appt_id, None, by_owner=True)
 
 
 def admin_reschedule_appointment(appt_id, new_date, new_time):
@@ -909,7 +903,7 @@ def _move_owner(appt_id, new_date, new_time):
         (appt_id,),
     ).fetchone()
     conn.execute(
-        "UPDATE appointments SET appt_date = ?, appt_time = ? WHERE id = ?",
+        "UPDATE appointments SET appt_date = ?, appt_time = ?, reminder_sent = 0 WHERE id = ?",
         (new_date.isoformat(), new_time, appt_id),
     )
     conn.commit()
@@ -1057,7 +1051,7 @@ def get_cut_revenue_stats():
         "SELECT price, appt_date, used_free_reward FROM appointments WHERE loyalty_checked = 1"
     ).fetchall()
 
-    today = date.today()
+    today = shop.today()
     week_start_iso = (today - timedelta(days=today.weekday())).isoformat()
     month_start_iso = today.replace(day=1).isoformat()
 
@@ -1110,13 +1104,13 @@ def render_cut_stats_widget(stats):
         }}
         .cs-tabs {{ display:flex; justify-content:center; gap:8px; margin-bottom:22px; flex-wrap:wrap; }}
         .cs-tab {{
-            background:transparent; border:1px solid rgba(235,235,238,0.4); color:#b8b3a8;
+            background:transparent; border:1px solid rgba(235,235,238,0.4); color:#b9b9c1;
             padding:7px 16px; border-radius:999px; font-size:12.5px; font-weight:600;
             letter-spacing:0.5px; cursor:pointer; transition:all 0.25s ease;
         }}
         .cs-tab:hover {{ border-color:#f7f7f8; color:#fafafa; }}
         .cs-tab.active {{
-            background:linear-gradient(120deg, #fafafa, #f7f7f8 60%, #a67c1f);
+            background:linear-gradient(120deg, #fafafa, #f7f7f8 60%, #96969e);
             color:#0d0d0d; border-color:transparent;
         }}
         .cs-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:14px; }}
@@ -1126,15 +1120,23 @@ def render_cut_stats_widget(stats):
         }}
         .cs-num {{
             font-family:Arial, sans-serif; font-weight:800; font-size:clamp(24px, 5vw, 34px);
-            background:linear-gradient(120deg, #fafafa, #f7f7f8 55%, #a67c1f);
+            background:linear-gradient(120deg, #fafafa, #f7f7f8 55%, #96969e);
             -webkit-background-clip:text; background-clip:text; color:transparent;
             line-height:1.1;
         }}
         .cs-label {{ color:#aaaab0; font-size:11.5px; text-transform:uppercase; letter-spacing:0.8px; margin-top:6px; }}
         .cs-bar-wrap {{ margin-top:20px; }}
-        .cs-bar-labels {{ display:flex; justify-content:space-between; font-size:11.5px; color:#b8b3a8; margin-bottom:6px; }}
+        .cs-bar-labels {{ display:flex; justify-content:space-between; font-size:11.5px; color:#b9b9c1; margin-bottom:6px; }}
         .cs-bar {{ height:8px; border-radius:999px; background:rgba(235,235,238,0.12); overflow:hidden; display:flex; }}
-        .cs-bar-seg-10 {{ background:linear-gradient(90deg, #a67c1f, #f7f7f8); height:100%; transition:width 1s ease; width:0%; }}
+        @media(max-width:640px) {{
+        .cs-card {{ padding:16px 10px; }}
+        .cs-tabs {{ gap:4px; flex-wrap:nowrap; }}
+        .cs-tab {{ flex:1; min-height:44px; padding:5px; font-size:12px; }}
+        .cs-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }}
+        .cs-tile {{ padding:14px 4px; }}
+        .cs-num {{ font-size:21px; }}
+    }}
+    .cs-bar-seg-10 {{ background:linear-gradient(90deg, #96969e, #f7f7f8); height:100%; transition:width 1s ease; width:0%; }}
         .cs-bar-seg-15 {{ background:linear-gradient(90deg, #f7f7f8, #fafafa); height:100%; transition:width 1s ease; width:0%; }}
     </style>
     <div class="cs-wrap">
@@ -1566,7 +1568,7 @@ def pretty_appt(service, appt_date_iso, appt_time):
 PRICE_TO_DURATION_MINUTES = {"$10": 30, "$15": 60}
 
 
-def build_ics_bytes(summary, appt_date_iso, appt_time, price, description=""):
+def build_ics_bytes(summary, appt_date_iso, appt_time, price, description="", visit_id=None):
     """One VEVENT .ics file for a single appointment — works with Google
     Calendar, Apple Calendar, and Outlook alike. Building this is just
     string formatting (no network call, no extra dependency), so it's
@@ -1574,11 +1576,12 @@ def build_ics_bytes(summary, appt_date_iso, appt_time, price, description=""):
     start_dt = datetime.strptime(f"{appt_date_iso} {appt_time}", "%Y-%m-%d %I:%M %p")
     duration = PRICE_TO_DURATION_MINUTES.get(price, 45)
     end_dt = start_dt + timedelta(minutes=duration)
-    uid = f"{appt_date_iso}-{appt_time}-{random.randint(1000,9999)}@fadedforless".replace(" ", "")
+    uid = (f"visit-{visit_id}@fadedforless" if visit_id is not None
+           else f"{appt_date_iso}-{appt_time}-{random.randint(1000,9999)}@fadedforless".replace(" ", ""))
     dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def esc(text):
-        return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+        return text.replace("\r", "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
     ics = (
         "BEGIN:VCALENDAR\r\n"
@@ -1608,18 +1611,20 @@ def build_ics_bytes_multi(events):
     string-formatting approach as build_ics_bytes, so still effectively
     free performance-wise even for a long list."""
     def esc(text):
-        return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+        return text.replace("\r", "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
     dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     vevents = []
-    for summary, appt_date_iso, appt_time, price, description in events:
+    for summary, appt_date_iso, appt_time, price, description, *ids in events:
+        visit_id = ids[0] if ids else None
         try:
             start_dt = datetime.strptime(f"{appt_date_iso} {appt_time}", "%Y-%m-%d %I:%M %p")
         except ValueError:
             continue
         duration = PRICE_TO_DURATION_MINUTES.get(price, 45)
         end_dt = start_dt + timedelta(minutes=duration)
-        uid = f"{appt_date_iso}-{appt_time}-{random.randint(1000,9999)}@fadedforless".replace(" ", "")
+        uid = (f"visit-{visit_id}@fadedforless" if visit_id is not None
+           else f"{appt_date_iso}-{appt_time}-{random.randint(1000,9999)}@fadedforless".replace(" ", ""))
         vevents.append(
             "BEGIN:VEVENT\r\n"
             f"UID:{uid}\r\n"
@@ -1690,7 +1695,7 @@ def notify_signup(name, email, referral_applied=False):
             "<p>Your account is set up. You can now book appointments, reschedule, "
             "and get style recommendations any time.</p>"
             f"{referral_note}"
-            "<p style=\"font-size:13px; color:#b8b3a8;\">Tip: if this email landed in your "
+            "<p style=\"font-size:13px; color:#b9b9c1;\">Tip: if this email landed in your "
             "Spam/Junk folder, mark it \"Not Spam\" (or add faded.for.less@gmail.com to your "
             "contacts) so your booking confirmations and reminders show up in your inbox.</p>"
             "<p>- FADEDFORLESS</p>"
@@ -1852,7 +1857,7 @@ def check_customer_frequencies():
     page open."""
     conn = get_conn()
     customers = conn.execute("SELECT id, name, email FROM users").fetchall()
-    today = date.today()
+    today = shop.today()
     alerts_sent = _get_frequency_alerts_sent()
     changed = False
 
@@ -1980,7 +1985,7 @@ def handle_action(event):
         return
     ident = event.get("id")
     with shop.WRITE_LOCK:
-        if action in ("cancel", "move", "save"):
+        if action in ("cancel", "move", "save", "manage"):
             if type(ident) is not int:
                 return
             row = get_conn().execute(
@@ -1990,12 +1995,17 @@ def handle_action(event):
             if not row:
                 refresh_schedule()
                 return "This appointment has changed. Check your schedule."
+            if action == "manage":
+                st.session_state["manage_visit"] = ident
+                st.session_state.pop("moving", None)
+                return
             if action == "cancel":
                 cancel_appointment(ident, uid)
                 st.session_state.pop("moving", None)
                 refresh_schedule()
                 return "Appointment cancelled."
             if action == "move":
+                st.session_state["manage_visit"] = ident
                 st.session_state.moving = ident
                 return
         if action not in ("save", "book"):
@@ -2033,7 +2043,7 @@ def handle_action(event):
         return message
 
 def booking_data():
-    data = dict(history=[], pending=None, moving=False, credit=0, free=False)
+    data = dict(history=[], pending=None, moving=False, credit=0, free=False, today=shop.today().isoformat())
     if IS_ADMIN:
         return data
     if IS_CUSTOMER:
@@ -2043,17 +2053,25 @@ def booking_data():
             "loyalty_checked,credit_applied_cents FROM appointments WHERE user_id=? "
             "ORDER BY appt_date DESC,id DESC", (uid,)
         ).fetchall()
+        active = []
         for ident, service, price, day, label, notes, status, reward, done, discount in rows:
-            appt = dict(id=ident, service=int(price=="$15"), date=day, time=label,
-                        status=status, total=0 if reward else max(0,int(price[1:])*100-(discount or 0)))
-            if status == "Confirmed" and not done and not data["pending"]:
+            appt = dict(id=ident, service=int(price=="$15"), name=service, date=day, time=label,
+                        notes=notes or "", status=status, reward=bool(reward), credit=discount or 0,
+                        total=0 if reward else max(0, int(price[1:])*100-(discount or 0)))
+            if status == "Confirmed":
                 appt["calendar"] = base64.b64encode(build_ics_bytes(
-                    service+" - FADEDFORLESS",day,label,price,description=notes or ""
+                    service+" - FADEDFORLESS",day,label,price,description=notes or "", visit_id=ident
                 )).decode("ascii")
-                data["pending"] = appt
-                data["moving"] = st.session_state.get("moving") == ident
-            else:
-                data["history"].append(appt)
+                if not done:
+                    active.append(appt)
+                    continue
+            data["history"].append(appt)
+        if active:
+            active.sort(key=lambda visit: (visit["date"], shop.minutes(visit["time"])))
+            selected = st.session_state.get("manage_visit")
+            current = next((visit for visit in active if visit["id"] == selected), active[0])
+            data.update(pending=current, moving=st.session_state.get("moving") == current["id"],
+                        other=[visit for visit in active if visit is not current])
         if data["pending"]:
             if data["moving"]:
                 data.update(shop.board(get_conn(), data["pending"]["id"]))
@@ -2074,7 +2092,8 @@ if current_page == "Book Now" and IS_ADMIN:
 if event:
     st.session_state["studio_revision"] = st.session_state.get("studio_revision",0) + 1
 screen = dict(revision=st.session_state.get("studio_revision",0), page=current_page, pages=VALID_PAGES, admin=IS_ADMIN, customer=IS_CUSTOMER,
-              message=message, instagram=INSTAGRAM_URL, logo=LOGO_IMG)
+              message=message, instagram=INSTAGRAM_URL, logo=LOGO_IMG,
+              firstName=(st.session_state.user["name"].strip().split(" ")[0] if st.session_state.user else ""))
 if current_page in ("Home", "Pricing", "Book Now"):
     screen.update(styles=STYLE_SHOWCASE)
     if current_page == "Home":
@@ -2294,7 +2313,7 @@ def render_my_schedule():
         all_appts = get_all_appointments()
         active_appts = sorted((a for a in all_appts if a[6] == "Confirmed"), key=lambda a:(a[3],shop.minutes(a[4])))
 
-        today_iso = date.today().isoformat()
+        today_iso = shop.today().isoformat()
         upcoming_for_export = [a for a in active_appts if a[3] >= today_iso]
         if upcoming_for_export:
             # Only re-download appointments that are brand new or have
@@ -2319,7 +2338,7 @@ def render_my_schedule():
                         a[3],
                         a[4],
                         a[2],
-                        f"Customer: {a[7]} ({a[8] or a[9] or ''})",
+                        f"Customer: {a[7]} ({a[8] or a[9] or ''})", a[0],
                     )
                     for a in appts_to_export
                 ]
@@ -2362,7 +2381,7 @@ def render_my_schedule():
             by_date.setdefault(appt[3], []).append(appt)
 
         if "schedule_month" not in st.session_state:
-            today = date.today()
+            today = shop.today()
             st.session_state.schedule_month = (today.year, today.month)
 
         year, month = st.session_state.schedule_month
@@ -2393,7 +2412,7 @@ def render_my_schedule():
         weeks = cal_module.Calendar(firstweekday=6).monthdayscalendar(year, month)
         dow_html = "".join(f'<div class="cal-dow">{d}</div>' for d in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])
         cells_html = ""
-        today = date.today()
+        today = shop.today()
         for week in weeks:
             for day_num in week:
                 if day_num == 0:
@@ -2431,8 +2450,9 @@ def render_my_schedule():
                     <div class="admin-appt-row">
                         <div class="admin-appt-time">{appt_time_str}</div>
                         <div style="flex:1; min-width:160px;">
-                            <div class="admin-appt-cust">{cust_name}</div>
-                            <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + contact if contact else ""}</span></div>
+                            <div class="admin-appt-cust">{escape(cust_name)}</div>
+                            <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + escape(contact) if contact else ""}</span></div>
+                            {f'<div class="visit-notes">{escape(notes)}</div>' if notes else ""}
                         </div>
                     </div>
                     """
@@ -2464,12 +2484,16 @@ def render_my_schedule():
                         <div class="admin-appt-row" style="margin-bottom:10px;">
                             <div class="admin-appt-time">{pretty_date}<br>{appt_time_str}</div>
                             <div style="flex:1; min-width:160px;">
-                                <div class="admin-appt-cust">{cust_name}</div>
-                                <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + contact if contact else ""}</span></div>
+                                <div class="admin-appt-cust">{escape(cust_name)}</div>
+                                <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + escape(contact) if contact else ""}</span></div>
+                                {f'<div class="visit-notes">{escape(notes)}</div>' if notes else ""}
                             </div>
                         </div>
                         """
                     )
+                    if st.session_state.get("cancel_owner") == appt_id and st.button("Keep appointment", key=f"keep_{appt_id}"):
+                        st.session_state.pop("cancel_owner", None)
+                        st.rerun()
                     btn_a, btn_b, btn_c = st.columns(3)
                     with btn_a:
                         if st.button("Change Time", key=f"admin_change_{appt_id}"):
@@ -2493,7 +2517,8 @@ def render_my_schedule():
                                 appt_date_str,
                                 appt_time_str,
                                 price,
-                                description=f"Customer: {cust_name} ({contact})" if contact else f"Customer: {cust_name}",
+                                visit_id=appt_id,
+                            description=f"Customer: {cust_name} ({contact})" if contact else f"Customer: {cust_name}",
                             ),
                             file_name=f"fadedforless-{appt_date_str}-{appt_time_str.replace(':', '').replace(' ', '')}.ics",
                             mime="text/calendar",
@@ -2510,9 +2535,9 @@ def render_my_schedule():
                             with rc_a:
                                 new_date = st.date_input(
                                     "New date",
-                                    min_value=date.today(),
-                                    max_value=date.today() + timedelta(days=60),
-                                    value=min(date.today()+timedelta(days=60), max(date.today(),date.fromisoformat(appt_date_str))),
+                                    min_value=shop.today(),
+                                    max_value=shop.today() + timedelta(days=60),
+                                    value=min(shop.today()+timedelta(days=60), max(shop.today(),date.fromisoformat(appt_date_str))),
                                     key=f"admin_reschedule_date_{appt_id}",
                                 )
                             with rc_b:
@@ -2630,7 +2655,7 @@ def render_admin_punches():
                             st.success(f"Referral credit paid out - {cust_name} and their referrer each got $10.")
                         st.rerun()
                 with btn_dismiss:
-                    if st.button("✕", key=f"dismiss_{appt_id}", use_container_width=True, help="Remove from this list without counting it as a punch"):
+                    if st.button("Dismiss", key=f"dismiss_{appt_id}", use_container_width=True, help="Remove from this list without counting it as a punch"):
                         with st.spinner("Dismissing..."):
                             dismiss_loyalty_appt(appt_id)
                         st.rerun()
@@ -2698,7 +2723,7 @@ def render_customers():
                 freq_label = format_frequency_label(avg_gap_days)
                 with st.expander(f"{cust_name}" + (f" · {cust_phone}" if cust_phone else "")):
                     if freq_label:
-                        days_since_last = (date.today() - last_appt_date).days
+                        days_since_last = (shop.today() - last_appt_date).days
                         overdue = days_since_last - avg_gap_days > FREQUENCY_OVERDUE_THRESHOLD_DAYS
                         overdue_html = (
                             ' <span style="color:#e0745a;">(overdue)</span>' if overdue else ""
@@ -2755,7 +2780,7 @@ def render_customers():
                                 f"""
                                 <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:6px;">
                                     <div class="appt-meta"><span class="gold-tag">{pretty_ts}</span></div>
-                                    <p style="margin:0; color:#f4f4f4;">{note}</p>
+                                    <p style="margin:0; color:#f4f4f4;">{escape(note)}</p>
                                 </div>
                                 """
                             )
@@ -2828,7 +2853,7 @@ def render_settings():
                             FULL_DAY_SLOTS,
                             index=start_idx,
                             key=f"avail_{wd_key}_start_select",
-                            disabled=cur_closed,
+                            disabled=st.session_state.get(f"avail_{wd_key}_closed_check", cur_closed),
                         )
                     with day_b:
                         end_idx = (
@@ -2839,7 +2864,7 @@ def render_settings():
                             FULL_DAY_SLOTS,
                             index=end_idx,
                             key=f"avail_{wd_key}_end_select",
-                            disabled=cur_closed,
+                            disabled=st.session_state.get(f"avail_{wd_key}_closed_check", cur_closed),
                         )
                     with day_c:
                         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -2901,6 +2926,8 @@ def render_settings():
         if st.button("Save Changes", key="settings_save_btn"):
             if not EMAIL_RE.match(new_email):
                 st.error("Please enter a valid email address.")
+            elif new_email.strip().lower() == ADMIN_EMAIL.lower():
+                st.error("This email is reserved. Please use a different one.")
             elif not PHONE_RE.match(new_phone):
                 st.error("Please enter a valid phone number.")
             else:
@@ -3053,6 +3080,8 @@ def render_style():
                             if st.button(f"Retake {plabel}", key=f"retake_owner_{pkey}"):
                                 st.session_state.owner_photo_step = i
                                 st.session_state.owner_photos.pop(pkey, None)
+                                st.session_state.pop("style_result_text", None)
+                                st.session_state.pop("style_chat_history", None)
                                 st.rerun()
 
                 if step < len(OWNER_STEPS):
@@ -3062,7 +3091,10 @@ def render_style():
                     if photo_data is not None:
                         if st.button("Use This Photo", key=f"confirm_owner_{pkey}"):
                             st.session_state.owner_photos[pkey] = photo_data
-                            st.session_state.owner_photo_step += 1
+                            st.session_state.owner_photo_step = next(
+                                (j for j,(key,_,_) in enumerate(OWNER_STEPS) if key not in st.session_state.owner_photos),
+                                len(OWNER_STEPS)
+                            )
                             st.rerun()
                 else:
                     st.success("All three photos captured.")
@@ -3093,7 +3125,7 @@ def render_style():
                         f"""
                         <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:10px;">
                             <div class="appt-service">Cutting Plan</div>
-                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65; white-space:pre-line;">{st.session_state.style_result_text}</p>
+                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65; white-space:pre-line;">{escape(st.session_state.style_result_text)}</p>
                         </div>
                         """
                     )
@@ -3121,7 +3153,7 @@ def render_style():
                         f"""
                         <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:10px;">
                             <div class="appt-service">Your Recommendation</div>
-                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65;">{st.session_state.style_result_text}</p>
+                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65;">{escape(st.session_state.style_result_text)}</p>
                         </div>
                         """
                     )
