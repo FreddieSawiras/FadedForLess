@@ -1996,6 +1996,7 @@ def handle_action(event):
         current_page = event["page"]
         st.query_params["page"] = current_page
         st.session_state.pop("moving", None)
+        st.session_state.pop("manage_visit", None)
         return
     if action == "logout" and st.session_state.user:
         logout_studio()
@@ -2008,7 +2009,9 @@ def handle_action(event):
     if not IS_CUSTOMER:
         return
     uid = st.session_state.user["id"]
-    if action == "back":
+    if action in ("back", "visits"):
+        if action == "visits":
+            st.session_state.pop("manage_visit", None)
         st.session_state.pop("moving", None)
         return
     ident = event.get("id")
@@ -2018,7 +2021,7 @@ def handle_action(event):
                 return
             row = get_conn().execute(
                 "SELECT price,appt_date,appt_time FROM appointments WHERE id=? AND user_id=? "
-                "AND status='Confirmed' AND loyalty_checked=0", (ident,uid)
+                "AND status='Confirmed'", (ident,uid)
             ).fetchone()
             if not row:
                 refresh_schedule()
@@ -2030,6 +2033,7 @@ def handle_action(event):
             if action == "cancel":
                 cancel_appointment(ident, uid)
                 st.session_state.pop("moving", None)
+                st.session_state.pop("manage_visit", None)
                 refresh_schedule()
                 return "Appointment cancelled."
             if action == "move":
@@ -2082,21 +2086,23 @@ def booking_data():
             "ORDER BY appt_date DESC,id DESC", (uid,)
         ).fetchall()
         active = []
+        selected = st.session_state.get("manage_visit")
         for ident, service, price, day, label, notes, status, reward, done, discount in rows:
             appt = dict(id=ident, service=int(price=="$15"), name=service, date=day, time=label,
-                        notes=notes or "", status=status, reward=bool(reward), credit=discount or 0,
+                        notes=notes or "", status=status, reward=bool(reward), credit=discount or 0, checked=bool(done),
                         total=0 if reward else max(0, int(price[1:])*100-(discount or 0)))
             if status == "Confirmed":
                 appt["calendar"] = base64.b64encode(build_ics_bytes(
                     service+" - FADEDFORLESS",day,label,price,description=notes or "", visit_id=ident
                 )).decode("ascii")
-                if not done:
+                # All confirmed entries retain the original calendar and edit
+                # controls. A checked visit only opens when explicitly selected.
+                if not done or selected == ident:
                     active.append(appt)
                     continue
             data["history"].append(appt)
         if active:
             active.sort(key=lambda visit: (visit["date"], shop.minutes(visit["time"])))
-            selected = st.session_state.get("manage_visit")
             current = next((visit for visit in active if visit["id"] == selected), active[0])
             data.update(pending=current, moving=st.session_state.get("moving") == current["id"],
                         other=[visit for visit in active if visit is not current])

@@ -59,7 +59,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const visitRow=(v,manage=false)=>`<article><div class="split"><strong>${esc(v.name||names[v.service])}</strong><b>${charge(v)}</b></div>
     <small>${visitDate(v)} · ${esc(v.status)}</small>
     ${v.notes?`<p>${esc(v.notes)}</p>`:''}
-    ${manage?`<button class="outline" data-manage="${v.id}">Manage appointment</button>`:calendarLink(v)}</article>`;
+    <div class="split">${calendarLink(v)}${manage||v.status==='Confirmed'?`<button class="outline" data-manage="${v.id}">Manage</button>`:''}</div></article>`;
  const history=()=>`<section class="history">
     ${d.other?.length?`<h3>Other appointments</h3>${d.other.map(v=>visitRow(v,true)).join('')}`:''}
     ${d.history?.length?`<details><summary>Past &amp; cancelled (${d.history.length})</summary>${d.history.map(v=>visitRow(v)).join('')}</details>`:d.customer&&!d.pending?'<p>No visits yet. Your appointments will appear here.</p>':''}
@@ -68,14 +68,14 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const justBooked=d.message==='Appointment booked.';
  const pending=()=>`<main class="wrap narrow">
  ${justBooked?`<div class="celebrate" role="status">${icon('check')}<div><strong>Appointment booked!</strong><small>${names[a.service]} · ${visitDate(a)}</small></div></div>`:''}
- <div class="eyebrow">${shine} ${a.date<d.today?'Awaiting check-off':'Upcoming'} · Confirmed</div><h2>You’re booked</h2>
+ <div class="eyebrow">${shine} ${a.checked?'Appointment history':a.date<d.today?'Awaiting check-off':'Upcoming'} · Confirmed</div><h2>${a.checked?'Visit details':'You’re booked'}</h2>
  <section class="ticket"><h3>${fmt(a.date,{weekday:'long',month:'short',day:'numeric'})}</h3><p>${esc(a.time)} ET · ${duration[a.service]}</p><div class="split"><strong>${esc(a.name||names[a.service])}</strong><b>${charge(a)}</b></div>
  ${a.credit?`<p>${money(a.credit)} referral credit applied</p>`:''}
  ${a.notes?`<p class="visit-note">${esc(a.notes)}</p>`:''}
  ${calendarLink(a,'pill')}
  <div class="split"><button data-do="move">Change time</button><button data-do="ask">Cancel appointment</button></div>
  <div id="ask" hidden><p>Cancel this appointment and release your time?</p><div class="split"><button class="outline" data-do="keep">Keep it</button><button class="pill" data-do="cancel">Yes, cancel</button></div></div></section>
- <p>You can book again once Freddie checks off your visit.</p>${history()}</main>`;
+ ${a.checked?'<button class="outline" data-do="visits">Back to appointments</button>':'<p>You can book again once Freddie checks off your visit.</p>'}${history()}</main>`;
  const store=(key,value)=>{try{if(value===undefined)return JSON.parse(sessionStorage.getItem('ffl:'+key));if(value===null)sessionStorage.removeItem('ffl:'+key);else sessionStorage.setItem('ffl:'+key,JSON.stringify(value))}catch{}};
  let choice=store('choice')||{};
  if(Date.now()-choice.saved>1800000 || d.admin || a && !d.moving){store('choice',null); choice={}}
@@ -212,7 +212,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
         save();
         if(guest)return go('Log In');
         return send({type:d.moving?'save':'book',id:a?.id??null,date:day,slot,service,credit:apply,total:total(),notes:$('textarea')?.value||''});
-      case 'cancel':case 'move':case 'back':case 'logout':case 'refresh':
+      case 'cancel':case 'move':case 'back':case 'visits':case 'logout':case 'refresh':
         return send({type:t.do,id:a?.id??null});
     }
  };
