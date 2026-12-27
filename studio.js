@@ -1,0 +1,192 @@
+export default function({parentElement, data:d, setTriggerValue}) {
+ const root=parentElement.querySelector('#ffl');
+ const $=q=>root.querySelector(q);
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const icons={
+   arrow:'M4 12h16m-7-7 7 7-7 7', up:'M5 19 19 5M6 5h13v13',
+   prev:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',menu:'M3 8h18M3 16h18',
+   close:'M5 5l14 14M19 5 5 19',user:'M4 21a8 8 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+   calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18',
+   check:'M4 12l5 5L20 6',reload:'M20 9a8 8 0 1 0 0 6M20 3v6h-6',
+   insta:'M8 3h8q5 0 5 5v8q0 5-5 5H8q-5 0-5-5V8q0-5 5-5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 7h.2'
+ };
+ const icon=n=>`<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[n]}"/></svg>`;
+ const shine='<svg class="shine" aria-hidden="true" viewBox="0 0 60 64"><path fill="currentColor" d="M30 0C28 25 25 30 0 32C25 34 28 39 30 64C32 39 35 34 60 32C35 30 32 25 30 0"/></svg>';
+ const logo=`<span class="mark"><img alt="FFL" src="${esc(d.logo)}"></span>`;
+ const names=['Fade or Trim','Full Haircut'], desc=['Blended fade or a trim','Fade, trim & cleanup'], costs=[1000,1500], duration=['30 min','60 min'];
+ const money=c=>'$'+(c/100).toFixed(c%100?2:0);
+ const dt=iso=>new Date(iso+'T12:00:00');
+ const fmt=(day,options={weekday:'short',month:'short',day:'numeric'})=>dt(day).toLocaleDateString('en-US',options);
+ const guest=!(d.customer||d.admin);
+ const bookPage=d.admin?'Your Appointments':'Book Now';
+ const bookLabel=d.admin?'Schedule':'Book now';
+ const page=d.page;
+ const insta=`<a href="${esc(d.instagram)}" target="_blank" rel="noopener">${icon('insta')} Instagram ${icon('up')}</a>`;
+ const labels={'Pricing':'Services','Your Appointments':'Schedule','Customer Punches':'Punches','Customers':'Clients','Log In':'Sign in','Style':'Style advisor','Book Now':'Book now'};
+ const link=p=>`<button data-page="${p}" ${p===page?'aria-current="page"':''}>${labels[p]||p}</button>`;
+ const nav=d.pages.filter(p=>p!=='Book Now' && p!=='Log In' && p!==bookPage);
+ const book=`<button class="pill" data-page="${bookPage}">${bookLabel} ${icon('up')}</button>`;
+ const brand=`<button data-page="Home" aria-label="FadedForLess home">${logo}</button>`;
+ const head=`<header><div class="wrap bar">${brand}
+   <nav>${nav.map(link).join('')}${guest?'<button data-jump="work">Gallery</button><button data-jump="about">About</button>':''}</nav>
+   <div class="end">${guest?`<button class="signin" data-page="Log In">${icon('user')} Sign in</button>`:'<button class="signout" data-do="logout">Sign out</button>'}
+   ${page!==bookPage?book:`<button class="outline" data-page="Home">${icon('prev')} Home</button>`}
+   <button class="burger" aria-expanded="false" aria-label="Menu" data-do="menu">${icon('menu')}</button></div></div>
+   <div class="drawer wrap" hidden>${nav.map(link).join('')}<button data-jump="work">Gallery</button><button data-jump="about">About</button>${guest?link('Log In'):'<button data-do="logout">Sign out</button>'}${insta}</div></header>`;
+ const footer=`<footer class="wrap">${brand}<span>FadedForLess</span>${insta}</footer>`;
+ const cuts=()=>names.map((name,i)=>`<button class="cut" data-cut="${i}">
+ <img src="${esc(d.styles[i?5:1].img)}" alt=""><span class="copy"><strong>${name}</strong><small>${duration[i]} · ${desc[i]}</small></span>
+ <b>${money(costs[i])}</b><span class="round">${icon('up')}</span></button>`).join('');
+ const services=`<section class="wrap services"><div class="title"><h2>Services</h2><span>Pay at your appointment</span></div><div class="cuts">${d.styles?cuts():''}</div></section>`;
+ const home=()=>`<section class="hero"><img class="hero-photo" fetchpriority="high" src="${esc(d.photo)}" alt="A close-up of a clipper blending a fade">
+ <div class="wrap front"><div class="eyebrow">${shine} Barbering by Freddie</div>
+ <h1>FADED<br>FOR LESS</h1>
+ <p>Clean fades. Sharp trims. Cuts from $10.</p>
+ <div class="actions"><button class="pill" data-page="${bookPage}">${d.admin?'View schedule':'Book a cut'} ${icon('arrow')}</button><button class="outline" data-jump="services">View services</button></div></div></section>
+ ${services}
+ <section class="wrap work"><div class="title"><h2>Cut gallery</h2><div class="controls"><button class="round" data-scroll="-1" aria-label="Previous cuts">${icon('prev')}</button><button class="round" data-scroll="1" aria-label="More cuts">${icon('next')}</button></div></div>
+ <div class="strip">${d.styles.map((s,i)=>`<button data-photo="${i}"><img src="${esc(s.img)}" loading="lazy" alt="${esc(s.name)}"><span>${esc(s.name)} ${icon('up')}</span></button>`).join('')}</div></section>
+ <section class="wrap about"><img alt="Freddie" loading="lazy" src="${esc(d.owner)}"><div><div class="eyebrow">${shine} Behind the chair</div>
+ <h2>Meet Freddie</h2><p>I’ve spent four years learning how to get the details right, from a smooth blend to a sharp lineup. Bring a reference photo or tell me what you’d like to change. We’ll figure out the cut together.</p>${insta}</div></section>
+ <dialog aria-label="Haircut preview"><button class="round" data-do="close" aria-label="Close photo">${icon('close')}</button><img alt=""><h3></h3></dialog>`;
+ const pricing=()=>`<main class="wrap pricing"><div class="eyebrow">${shine} Services & pricing</div><h2>Choose your cut</h2><p>Pick a service to see open times. Pay when you come in.</p><div class="cuts">${cuts()}</div>
+ <section><h3>What’s included?</h3><div class="seg">${['Fade','Trim','Full haircut'].map((s,i)=>`<button data-compare="${i}">${s}</button>`).join('')}</div><div id="compare"></div></section></main>`;
+ const history=()=>d.history?.length?`<details class="history"><summary>Appointment history (${d.history.length})</summary>${d.history.map(a=>`<div><span>${names[a.service]}<small>${esc(a.date)} · ${esc(a.time)}</small></span>${a.status==='Cancelled'?'Cancelled':money(a.total)}</div>`).join('')}</details>`:'';
+ const a=d.pending;
+ const pending=()=>`<main class="wrap narrow"><div class="eyebrow">${shine} Your appointment</div><h2>You're booked</h2>
+ <section class="ticket"><h3>${fmt(a.date,{weekday:'long',month:'short',day:'numeric'})}</h3><p>${esc(a.time)} ET · ${duration[a.service]}</p><div class="split"><strong>${names[a.service]}</strong><b>${money(a.total)}</b></div>
+ <a class="pill" download="fadedforless-${esc(a.date)}.ics" href="data:text/calendar;base64,${esc(a.calendar)}">${icon('calendar')} Add to calendar</a>
+ <div class="split"><button data-do="move">Change time</button><button data-do="ask">Cancel appointment</button></div>
+ <div id="ask" hidden><p>Cancel this appointment and release your time?</p><div class="split"><button class="outline" data-do="keep">Keep it</button><button class="pill" data-do="cancel">Yes, cancel</button></div></div></section>
+ <p>You can book again once Freddie checks off your visit.</p>${history()}</main>`;
+ const store=(key,value)=>{try{if(value===undefined)return JSON.parse(sessionStorage.getItem('ffl:'+key));if(value===null)sessionStorage.removeItem('ffl:'+key);else sessionStorage.setItem('ffl:'+key,JSON.stringify(value))}catch{}};
+ let choice=store('choice')||{};
+ if(Date.now()-choice.saved>1800000 || d.admin || a && !d.moving){store('choice',null); choice={}}
+ let service=d.moving?a.service:choice.service===1?1:0;
+ let day=choice.date, slot=choice.slot, offset=0, apply=true, busy=false;
+ if(d.moving && choice.id!==a.id){day=a.date;slot=null}
+ const openings=()=>Object.keys(d.slots[service]).sort();
+ const times=()=>d.slots[service][day]||[];
+ function selectDay(next){
+    const keys=openings();
+    day=keys.includes(next)?next:keys[0];
+    if(day!==next || !times().includes(slot))slot=null;
+    offset=Math.max(0,Math.floor(keys.indexOf(day)/5)*5);
+ }
+ const total=()=>d.moving?a.total:d.free?0:Math.max(0,costs[service]-(apply?d.credit:0));
+ const save=()=>store('choice',{service,date:day,slot,saved:Date.now(),id:a?.id});
+ function picker(){
+    selectDay(day);
+    return `<main class="wrap booking"><div class="title"><h2>${d.moving?'Change time':'Book a cut'}</h2><button data-do="refresh" aria-label="Refresh availability">${icon('reload')} Refresh</button></div>
+    <div class="layout"><div>
+    ${d.moving?`<p>${names[service]} · Currently ${fmt(a.date)}, ${esc(a.time)} ET</p><button class="outline" data-do="back">Keep current time</button>`:`<div class="services-pick">${names.map((s,i)=>`<button data-service="${i}"><strong>${s}</strong><small>${duration[i]} · ${d.free?'Free':money(costs[i])}</small>${icon('check')}</button>`).join('')}</div>`}
+    <div class="title dates-title"><h3>Available days</h3><label>${icon('calendar')} Calendar<input type="date" aria-label="Jump to date" min="${d.today}"></label></div>
+    <div id="dates"></div><div id="times"></div>
+    </div><aside><h3>${d.moving?'New time':'Your cut'}</h3><div id="summary" aria-live="polite"></div>
+    ${d.free?'<p>Your free haircut is applied.</p>':d.credit?`<label class="credit"><input type="checkbox" checked> Use ${money(d.credit)} referral credit</label>`:''}
+    ${d.customer&&!d.moving?'<details><summary>Add a note</summary><textarea placeholder="What should Freddie know?" aria-label="Appointment note" maxlength="1000"></textarea></details>':''}
+    <div id="submit"></div>
+    ${guest?'<p>Sign in or create an account to confirm. Your selection carries over.</p>':'<p>All times Eastern · Pay in person</p>'}
+    </aside></div>${history()}</main>`
+ }
+
+ function summary(){
+    const ready=times().includes(slot);
+    $('#summary').innerHTML=`<div class="split"><strong>${names[service]}</strong><span>${duration[service]}</span></div>
+      <p>${day?fmt(day):'No openings'}${ready?' · '+d.times[slot]+' ET':''}</p>
+      <div class="split total"><strong>Total</strong><b>${money(total())}</b></div>`;
+    $('#submit').innerHTML=`<button class="pill" data-do="submit" ${ready?'':'disabled'}>${!ready?'Select a time':guest?'Sign in to book':d.moving?'Save new time':'Confirm appointment'} ${icon('arrow')}</button>`;
+ }
+ function draw(){
+    const keys=openings();
+    root.querySelectorAll('[data-service]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.service===service));
+    const batch=keys.slice(offset,offset+5);
+    $('#dates').innerHTML=keys.length?`<div class="days"><button aria-label="Earlier days" data-days="-5" ${!offset?'disabled':''}>${icon('prev')}</button>${batch.map(k=>`<button aria-pressed="${day===k}" data-date="${k}" aria-label="${fmt(k)}"><small>${fmt(k,{weekday:'short'})}</small><b>${dt(k).getDate()}</b><small>${fmt(k,{month:'short'})}</small></button>`).join('')}<button data-days="5" aria-label="Later days" ${keys.length<=offset+5?'disabled':''}>${icon('next')}</button></div>`:'<p>No openings for this cut in the next 60 days. Check back later.</p>';
+    $('#times').innerHTML=day?`<div class="title"><h3>${fmt(day)}</h3><span>Eastern time</span></div><div class="slots">${times().map(t=>`<button data-slot="${t}" aria-pressed="${slot===t}">${d.times[t]}</button>`).join('')}</div>`:'';
+    summary()
+ }
+ function compare(i){
+    root.querySelectorAll('[data-compare]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.compare===i));
+    $('#compare').innerHTML=`<p>${['A smooth blend on the back and sides.','A tidy trim to keep your length and shape in check.','A blended fade, trim on top and a clean finish.'][i]}</p><button class="pill" data-cut="${i===2?1:0}">${bookLabel} · ${money(costs[i===2?1:0])} ${icon('arrow')}</button>`
+ }
+ const notice=msg=>{const el=$('.notice');el.textContent=msg||'';el.hidden=!msg};
+ const scrollTop=()=>{const main=document.querySelector('[data-testid="stMain"]');if(main)main.scrollTop=0;window.scrollTo(0,0)};
+ const send=o=>{
+    if(busy)return;
+    busy=true;root.setAttribute('aria-busy','true');
+    $('.progress').hidden=false;
+    if(o.type==='logout')store('choice',null);
+    if(o.type==='book' || o.type==='save')$('#submit button').textContent='Saving…';
+    setTriggerValue('action',o);
+ };
+ const go=p=>send({type:'navigate',page:p});
+ const menu=open=>{$('.drawer').hidden=!open;$('.burger').setAttribute('aria-expanded',open);$('.burger').innerHTML=icon(open?'close':'menu')};
+ const jump=key=>{menu(false);if(page!=='Home'){store('jump',key);go('Home')}else $('.'+key)?.scrollIntoView({block:'start'})};
+ const isPicking=page==='Book Now'&&(!a||d.moving);
+ const content=page==='Home'?home():page==='Pricing'?pricing():page==='Book Now'?(isPicking?picker():pending()):'';
+ const first=!store('opened');
+ store('opened',true);
+ root.removeAttribute('aria-busy');
+ root.innerHTML=`<div class="progress" hidden></div>${first?`<div class="splash">${logo}</div>`:''}${head}<div class="notice wrap" role="status" hidden></div>${content}${content?footer:''}`;
+ notice(d.message);
+ if(isPicking){
+    draw();
+    if(choice.date&&choice.slot!=null&&slot==null&&!d.message&&!d.moving)notice('That time is no longer available. Choose another opening.');
+    const input=$('input[type=date]');
+    const max=dt(d.today); max.setDate(max.getDate()+60);
+    input.max=[max.getFullYear(),String(max.getMonth()+1).padStart(2,'0'),String(max.getDate()).padStart(2,'0')].join('-');
+    input.onchange=()=>{
+      if(!input.value)return;
+      const next=openings().find(k=>k>=input.value);
+      if(!next){notice('No open days from this date. Try an earlier one.');return}
+      slot=null;selectDay(next);save();draw();
+      notice(input.value===next?'':'No openings that day. Showing the next available date.');
+    };
+    input.onclick=()=>{try{input.showPicker()}catch{}};
+    if($('.credit input'))$('.credit input').onchange=e=>{apply=e.target.checked;summary()};
+ }
+ if(page==='Pricing')compare(0);
+ if(root.dataset.page!==page || d.message || d.moving || a)scrollTop();
+ root.dataset.page=page;
+ const dest=store('jump');
+ if(page==='Home'&&['work','about','services'].includes(dest)){store('jump',null);requestAnimationFrame(()=>jump(dest))}
+ root.onkeydown=e=>{if(e.key==='Escape')menu(false)};
+ root.onclick=e=>{
+    const b=e.target.closest('button');
+    if(!b||b.disabled||busy)return;
+    const t=b.dataset;
+    if(t.page)return go(t.page);
+    if(t.jump)return jump(t.jump);
+    if(t.cut!==undefined){store('choice',{service:+t.cut,saved:Date.now()});return go(bookPage)}
+    if(t.compare!==undefined)return compare(+t.compare);
+    if(t.photo!==undefined){const style=d.styles[+t.photo];$('dialog img').src=style.img;$('dialog h3').textContent=style.name;return $('dialog').showModal()}
+    if(t.scroll)return $('.strip').scrollBy({left:+t.scroll*($('.strip button').clientWidth+16),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+    if(t.service!==undefined||t.date||t.days){
+      if(t.days)offset+=+t.days;
+      else{if(t.service!==undefined)service=+t.service;slot=null;selectDay(t.date||day)}
+      notice('');save();draw();
+      if(t.date||t.days)$(t.date?'[data-date][aria-pressed=true]':'[data-days="'+t.days+'"]:not(:disabled)')?.focus({preventScroll:true});
+      return
+    }
+    if(t.slot!==undefined){
+      slot=+t.slot;save();
+      root.querySelectorAll('[data-slot]').forEach(el=>el.setAttribute('aria-pressed',el===b));
+      summary();
+      if(matchMedia('(max-width:760px)').matches)$('aside').scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+      return
+    }
+    switch(t.do){
+      case 'menu':return menu($('.drawer').hidden);
+      case 'close':return $('dialog').close();
+      case 'ask':$('#ask').hidden=false;return $('[data-do=keep]').focus();
+      case 'keep':$('#ask').hidden=true;return $('[data-do=ask]').focus();
+      case 'submit':
+        if(!times().includes(slot))return;
+        save();
+        if(guest)return go('Log In');
+        return send({type:d.moving?'save':'book',id:a?.id??null,date:day,slot,service,credit:apply,total:total(),notes:$('textarea')?.value||''});
+      case 'cancel':case 'move':case 'back':case 'logout':case 'refresh':
+        return send({type:t.do,id:a?.id??null});
+    }
+ };
+}

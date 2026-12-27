@@ -67,16 +67,16 @@ OWNER_EMAIL = "freddiesawiras2@gmail.com"
 def email_wrapper(inner_html):
     return f"""
     <div style="background:#000000; padding:40px 16px;">
-        <div style="max-width:480px; margin:0 auto; background:#0d0d0d; border:1px solid #D4AF37; border-radius:14px; overflow:hidden; font-family:Arial, Helvetica, sans-serif; box-shadow:0 0 0 1px rgba(212,175,55,0.15);">
+        <div style="max-width:480px; margin:0 auto; background:#0d0d0d; border:1px solid #fafafa; border-radius:14px; overflow:hidden; font-family:Arial, Helvetica, sans-serif; box-shadow:0 0 0 1px rgba(235,235,238,0.15);">
             <div style="background:#000000; padding:32px 24px 24px 24px; text-align:center;">
                 <img src="cid:logo" alt="FADEDFORLESS" style="height:140px; width:auto;" />
             </div>
-            <div style="height:2px; background:linear-gradient(90deg, transparent, #D4AF37, transparent);"></div>
-            <div style="padding:30px 26px; color:#EDEAE2; font-size:15px; line-height:1.7;">
+            <div style="height:2px; background:linear-gradient(90deg, transparent, #fafafa, transparent);"></div>
+            <div style="padding:30px 26px; color:#f4f4f4; font-size:15px; line-height:1.7;">
                 {inner_html}
             </div>
-            <div style="height:1px; background:rgba(212,175,55,0.25);"></div>
-            <div style="padding:18px 24px; text-align:center; color:#D4AF37; font-size:12px; letter-spacing:1px; text-transform:uppercase;">
+            <div style="height:1px; background:rgba(235,235,238,0.25);"></div>
+            <div style="padding:18px 24px; text-align:center; color:#fafafa; font-size:12px; letter-spacing:1px; text-transform:uppercase;">
                 FADEDFORLESS &middot; Premium cuts. Fair prices.
             </div>
         </div>

@@ -2,6 +2,8 @@
 #git add .; git commit -m "Update website"; git push
 
 import streamlit as st
+import schedule as shop
+from datetime import timezone
 import streamlit.components.v1 as components
 import libsql
 import hashlib
@@ -42,9 +44,7 @@ def logo_html(height_px=42, extra_style=""):
 # ----------------------------------------------------------------------------
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 LOGO_PATH = os.path.join(ASSETS_DIR, "logo.png")
-# Separate, more detailed logo used only inside emails (barber-pole crest with
-# "FADED FOR LESS BARBER") — has a transparent background, so it sits right
-# on top of the black email header with no white box around it.
+# Matching black and white FFL mark for receipts.
 EMAIL_LOGO_PATH = os.path.join(ASSETS_DIR, "email_logo.png")
 
 
@@ -62,7 +62,7 @@ def load_image_b64(filename):
 # PAGE CONFIG
 # ----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="FADEDFORLESS | Premium Barber",
+    page_title="FadedForLess | Cuts by Freddie",
     page_icon=LOGO_PATH,
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -72,14 +72,7 @@ INSTAGRAM_URL = "https://www.instagram.com/fadedforless/"
 
 LOGO_IMG = load_image_b64("logo.png")
 
-# Real, freely-usable photography (Unsplash) — not AI generated.
-IMG_HERO = "https://images.unsplash.com/photo-1503951914875-452162b0f3f1?w=1600&q=80&auto=format&fit=crop"
 IMG_ABOUT = load_image_b64("owner.jpg")
-IMG_PRICE_10 = "https://images.unsplash.com/photo-1647140655214-e4a2d914971f?w=1000&q=80&auto=format&fit=crop"
-IMG_PRICE_15 = "https://images.unsplash.com/photo-1567894340315-735d7c361db0?w=1000&q=80&auto=format&fit=crop"
-IMG_STRIP_1 = "https://images.unsplash.com/photo-1585747860715-2ba37e788b70?w=800&q=80&auto=format&fit=crop"
-IMG_STRIP_2 = "https://images.unsplash.com/photo-1621645582931-d1d3e6564943?w=800&q=80&auto=format&fit=crop"
-IMG_STRIP_3 = "https://images.unsplash.com/photo-1536520002442-39764a41e987?w=800&q=80&auto=format&fit=crop"
 
 # Style showcase — real barbering photography from the shop itself, one per
 # featured cut so customers can see exactly what they're booking before they
@@ -392,7 +385,7 @@ def format_price_or_free(price, used_free_reward):
     priced booking. Plain price text otherwise."""
     if used_free_reward:
         return (
-            f'<span style="text-decoration:line-through; color:#847f72;">{price}</span> '
+            f'<span style="text-decoration:line-through; color:#aaaab0;">{price}</span> '
             '<span class="free-badge">FREE!</span>'
         )
     return price
@@ -570,6 +563,8 @@ def create_appointment(user_id, service_key, appt_date, appt_time, notes, credit
             "You already have an upcoming haircut on the books. You can book another "
             "one once that one's done, or cancel it from Your Appointments first."
         )
+    if not shop.is_open(conn, appt_date, appt_time, SERVICES[service_key]["price"]):
+        return False, "This time is no longer available. Please choose another."
     conflict = conn.execute(
         "SELECT id FROM appointments WHERE appt_date = ? AND appt_time = ? AND status = 'Confirmed'",
         (appt_date.isoformat(), appt_time),
@@ -595,8 +590,10 @@ def create_appointment(user_id, service_key, appt_date, appt_time, notes, credit
             (credit_cents_to_apply, user_id),
         )
     conn.commit()
+    public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
+    _get_all_appointments_cached.clear()
     _get_unchecked_appointments_cached.clear()
     user_row = conn.execute("SELECT name, email FROM users WHERE id = ?", (user_id,)).fetchone()
     if user_row:
@@ -751,7 +748,7 @@ def mark_loyalty_checked(appt_id, user_id):
             email_wrapper(
                 f"""
                 <p style="font-size:20px; text-align:center; margin:0 0 6px 0;">🎉</p>
-                <h2 style="color:#F1D98B; text-align:center; margin:0 0 14px 0; font-size:22px;">
+                <h2 style="color:#fafafa; text-align:center; margin:0 0 14px 0; font-size:22px;">
                     You've Earned a FREE Haircut!
                 </h2>
                 <p>Hey {name},</p>
@@ -759,7 +756,7 @@ def mark_loyalty_checked(appt_id, user_id):
                 haircut is completely on the house.</p>
                 <p style="text-align:center; margin:26px 0;">
                     <a href="{BOOK_NOW_URL}" target="_blank"
-                       style="background:#D4AF37; color:#0d0d0d; font-weight:700; text-decoration:none;
+                       style="background:#f7f7f8; color:#0d0d0d; font-weight:700; text-decoration:none;
                               padding:14px 32px; border-radius:8px; font-size:15px; display:inline-block;">
                         Book Your Free Haircut Now
                     </a>
@@ -827,6 +824,7 @@ def cancel_appointment(appt_id, user_id):
         (appt_id, user_id),
     )
     conn.commit()
+    public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
     _get_all_appointments_cached.clear()
@@ -839,12 +837,12 @@ def cancel_appointment(appt_id, user_id):
 def reschedule_appointment(appt_id, user_id, new_date, new_time):
     """Returns (ok, message)."""
     conn = get_conn()
-    conflict = conn.execute(
-        "SELECT id FROM appointments WHERE appt_date = ? AND appt_time = ? AND status = 'Confirmed' AND id != ?",
-        (new_date.isoformat(), new_time, appt_id),
+    record = conn.execute(
+        "SELECT price FROM appointments WHERE id=? AND status='Confirmed' AND user_id=?",
+        (appt_id,user_id)
     ).fetchone()
-    if conflict:
-        return False, "Sorry - that time slot was just booked by someone else. Please pick another."
+    if not record or not shop.is_open(conn, new_date, new_time, record[0], appt_id):
+        return False, "That time is no longer available. Choose another."
     old_row = conn.execute(
         "SELECT a.service, a.appt_date, a.appt_time, u.name, u.email "
         "FROM appointments a JOIN users u ON u.id = a.user_id "
@@ -856,6 +854,7 @@ def reschedule_appointment(appt_id, user_id, new_date, new_time):
         (new_date.isoformat(), new_time, appt_id, user_id),
     )
     conn.commit()
+    public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
     _get_all_appointments_cached.clear()
@@ -880,6 +879,7 @@ def admin_cancel_appointment(appt_id):
         (appt_id,),
     )
     conn.commit()
+    public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
     _get_all_appointments_cached.clear()
@@ -890,14 +890,19 @@ def admin_cancel_appointment(appt_id):
 
 
 def admin_reschedule_appointment(appt_id, new_date, new_time):
+    with shop.WRITE_LOCK:
+        return _move_owner(appt_id, new_date, new_time)
+
+
+def _move_owner(appt_id, new_date, new_time):
     """Owner-only reschedule — not scoped to a single user_id. Returns (ok, message)."""
     conn = get_conn()
-    conflict = conn.execute(
-        "SELECT id FROM appointments WHERE appt_date = ? AND appt_time = ? AND status = 'Confirmed' AND id != ?",
-        (new_date.isoformat(), new_time, appt_id),
+    record = conn.execute(
+        "SELECT price FROM appointments WHERE id=? AND status='Confirmed' ",
+        (appt_id,)
     ).fetchone()
-    if conflict:
-        return False, "That time slot is already taken by another appointment."
+    if not record or not shop.is_open(conn, new_date, new_time, record[0], appt_id):
+        return False, "That time is no longer available. Choose another."
     old_row = conn.execute(
         "SELECT a.service, a.appt_date, a.appt_time, u.name, u.email "
         "FROM appointments a JOIN users u ON u.id = a.user_id WHERE a.id = ?",
@@ -908,6 +913,7 @@ def admin_reschedule_appointment(appt_id, new_date, new_time):
         (new_date.isoformat(), new_time, appt_id),
     )
     conn.commit()
+    public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
     _get_all_appointments_cached.clear()
@@ -989,6 +995,8 @@ def set_setting(key, value):
     )
     conn.commit()
     _get_all_settings_cached.clear()
+    if key.startswith("avail_"):
+        public_times.clear()
 
 
 def get_customer_stats():
@@ -1080,55 +1088,54 @@ def render_cut_stats_widget(stats):
     page — This Week / This Month / All Time tabs (switched client-side,
     no rerun) with each number counting up smoothly on load or tab switch.
     Pure HTML/CSS/JS in one self-contained component so it matches the
-    site's black-and-gold look without a Streamlit rerun round trip."""
+    site's monochrome look without a Streamlit rerun round trip."""
     payload = json.dumps(stats)
     html = f"""
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap');
         .cs-wrap {{ font-family:'Inter', sans-serif; }}
         .cs-card {{
             background:linear-gradient(180deg, #141414, #0a0a0a);
-            border:1px solid rgba(212,175,55,0.35);
+            border:1px solid rgba(235,235,238,0.35);
             border-radius:16px;
             padding:26px 22px 22px 22px;
-            box-shadow:0 0 40px rgba(212,175,55,0.06), inset 0 0 60px rgba(212,175,55,0.03);
+            box-shadow:0 0 40px rgba(235,235,238,0.06), inset 0 0 60px rgba(235,235,238,0.03);
         }}
         .cs-eyebrow {{
-            color:#D4AF37; font-size:11px; letter-spacing:2px; text-transform:uppercase;
+            color:#f7f7f8; font-size:11px; letter-spacing:2px; text-transform:uppercase;
             text-align:center; margin-bottom:6px; font-weight:600;
         }}
         .cs-title {{
-            font-family:'Playfair Display', serif; color:#F1D98B; text-align:center;
+            font-family:Arial, sans-serif; color:#fafafa; text-align:center;
             font-size:22px; margin:0 0 18px 0;
         }}
         .cs-tabs {{ display:flex; justify-content:center; gap:8px; margin-bottom:22px; flex-wrap:wrap; }}
         .cs-tab {{
-            background:transparent; border:1px solid rgba(212,175,55,0.4); color:#b8b3a8;
+            background:transparent; border:1px solid rgba(235,235,238,0.4); color:#b8b3a8;
             padding:7px 16px; border-radius:999px; font-size:12.5px; font-weight:600;
             letter-spacing:0.5px; cursor:pointer; transition:all 0.25s ease;
         }}
-        .cs-tab:hover {{ border-color:#D4AF37; color:#F1D98B; }}
+        .cs-tab:hover {{ border-color:#f7f7f8; color:#fafafa; }}
         .cs-tab.active {{
-            background:linear-gradient(120deg, #F1D98B, #D4AF37 60%, #a67c1f);
+            background:linear-gradient(120deg, #fafafa, #f7f7f8 60%, #a67c1f);
             color:#0d0d0d; border-color:transparent;
         }}
         .cs-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:14px; }}
         .cs-tile {{
-            background:rgba(212,175,55,0.05); border:1px solid rgba(212,175,55,0.18);
+            background:rgba(235,235,238,0.05); border:1px solid rgba(235,235,238,0.18);
             border-radius:12px; padding:16px 10px; text-align:center;
         }}
         .cs-num {{
-            font-family:'Playfair Display', serif; font-weight:800; font-size:clamp(24px, 5vw, 34px);
-            background:linear-gradient(120deg, #F1D98B, #D4AF37 55%, #a67c1f);
+            font-family:Arial, sans-serif; font-weight:800; font-size:clamp(24px, 5vw, 34px);
+            background:linear-gradient(120deg, #fafafa, #f7f7f8 55%, #a67c1f);
             -webkit-background-clip:text; background-clip:text; color:transparent;
             line-height:1.1;
         }}
-        .cs-label {{ color:#847f72; font-size:11.5px; text-transform:uppercase; letter-spacing:0.8px; margin-top:6px; }}
+        .cs-label {{ color:#aaaab0; font-size:11.5px; text-transform:uppercase; letter-spacing:0.8px; margin-top:6px; }}
         .cs-bar-wrap {{ margin-top:20px; }}
         .cs-bar-labels {{ display:flex; justify-content:space-between; font-size:11.5px; color:#b8b3a8; margin-bottom:6px; }}
-        .cs-bar {{ height:8px; border-radius:999px; background:rgba(212,175,55,0.12); overflow:hidden; display:flex; }}
-        .cs-bar-seg-10 {{ background:linear-gradient(90deg, #a67c1f, #D4AF37); height:100%; transition:width 1s ease; width:0%; }}
-        .cs-bar-seg-15 {{ background:linear-gradient(90deg, #D4AF37, #F1D98B); height:100%; transition:width 1s ease; width:0%; }}
+        .cs-bar {{ height:8px; border-radius:999px; background:rgba(235,235,238,0.12); overflow:hidden; display:flex; }}
+        .cs-bar-seg-10 {{ background:linear-gradient(90deg, #a67c1f, #f7f7f8); height:100%; transition:width 1s ease; width:0%; }}
+        .cs-bar-seg-15 {{ background:linear-gradient(90deg, #f7f7f8, #fafafa); height:100%; transition:width 1s ease; width:0%; }}
     </style>
     <div class="cs-wrap">
       <div class="cs-card">
@@ -1208,97 +1215,6 @@ def render_cut_stats_widget(stats):
     </script>
     """
     components.html(html, height=430)
-
-
-def render_booking_success_overlay(details):
-    """Full-screen 'Appointment Booked!' moment: blurs everything behind it
-    and draws a gold checkmark in, then fades itself out a couple seconds
-    later. Injected into the *parent* document (same trick the footer's
-    scroll-reveal script uses) rather than drawn inside the components.html
-    iframe, since a fixed-position element inside that iframe would only
-    cover the iframe's own tiny box, not the actual page. Call this once,
-    right after a booking succeeds, before the page shows the customer
-    their now-existing appointment - without this, the very next thing
-    they'd see is a card saying 'you already have an appointment', which
-    reads as an error blocking a NEW booking rather than a confirmation of
-    the one they just made."""
-    service = details.get("service", "")
-    pretty_date = details.get("date", "")
-    appt_time = details.get("time", "")
-    html = f"""
-    <script>
-    (function() {{
-        const doc = window.parent.document;
-        const existing = doc.getElementById('ffl-booking-success-overlay');
-        if (existing) existing.remove();
-
-        const style = doc.createElement('style');
-        style.id = 'ffl-booking-success-style';
-        style.textContent = `
-            #ffl-booking-success-overlay {{
-                position: fixed; inset: 0; z-index: 999999;
-                display:flex; align-items:center; justify-content:center;
-                background: rgba(5,5,5,0.62);
-                backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-                opacity: 0; transition: opacity 0.35s ease;
-            }}
-            #ffl-booking-success-overlay.ffl-show {{ opacity: 1; }}
-            .ffl-success-card {{
-                background: linear-gradient(180deg, #141414, #0a0a0a);
-                border: 1px solid rgba(212,175,55,0.5);
-                border-radius: 20px; padding: 42px 48px; text-align:center;
-                box-shadow: 0 0 60px rgba(212,175,55,0.18);
-                transform: scale(0.85); transition: transform 0.4s cubic-bezier(.34,1.56,.64,1);
-                font-family: 'Inter', sans-serif; max-width:88vw;
-            }}
-            #ffl-booking-success-overlay.ffl-show .ffl-success-card {{ transform: scale(1); }}
-            .ffl-check-circle svg {{ width:76px; height:76px; }}
-            .ffl-check-circle circle {{
-                stroke:#D4AF37; stroke-width:3; fill:none;
-                stroke-dasharray:151; stroke-dashoffset:151;
-                animation: ffl-circle 0.6s ease forwards 0.1s;
-            }}
-            .ffl-check-circle path {{
-                stroke:#F1D98B; stroke-width:4; fill:none;
-                stroke-linecap:round; stroke-linejoin:round;
-                stroke-dasharray:40; stroke-dashoffset:40;
-                animation: ffl-check 0.4s ease forwards 0.55s;
-            }}
-            @keyframes ffl-circle {{ to {{ stroke-dashoffset:0; }} }}
-            @keyframes ffl-check {{ to {{ stroke-dashoffset:0; }} }}
-            .ffl-success-title {{
-                font-family:'Playfair Display', serif; color:#F1D98B;
-                font-size:22px; margin-top:18px; font-weight:700;
-            }}
-            .ffl-success-sub {{ color:#b8b3a8; font-size:14px; margin-top:8px; }}
-        `;
-        doc.head.appendChild(style);
-
-        const overlay = doc.createElement('div');
-        overlay.id = 'ffl-booking-success-overlay';
-        overlay.innerHTML = `
-            <div class="ffl-success-card">
-                <div class="ffl-check-circle">
-                    <svg viewBox="0 0 52 52">
-                        <circle cx="26" cy="26" r="23"></circle>
-                        <path d="M14 27l7 7 17-17"></path>
-                    </svg>
-                </div>
-                <div class="ffl-success-title">Appointment Booked!</div>
-                <div class="ffl-success-sub">{service} &middot; {pretty_date} at {appt_time}</div>
-            </div>
-        `;
-        doc.body.appendChild(overlay);
-        requestAnimationFrame(() => overlay.classList.add('ffl-show'));
-
-        setTimeout(() => {{
-            overlay.classList.remove('ffl-show');
-            setTimeout(() => {{ overlay.remove(); style.remove(); }}, 400);
-        }}, 2200);
-    }})();
-    </script>
-    """
-    components.html(html, height=0)
 
 
 init_db()
@@ -1511,7 +1427,7 @@ def time_slots_for_date(target_date):
 # every customer. Change these before deploying, ideally by setting the
 # BARBER_ADMIN_EMAIL / BARBER_ADMIN_PASSWORD environment variables.
 ADMIN_EMAIL = os.environ.get("BARBER_ADMIN_EMAIL", "owner@fadedforless.com")
-ADMIN_PASSWORD = os.environ.get("BARBER_ADMIN_PASSWORD", "FadedOwner2026!")
+ADMIN_PASSWORD = os.environ.get("BARBER_ADMIN_PASSWORD")
 
 # ----------------------------------------------------------------------------
 # EMAIL NOTIFICATIONS
@@ -1627,23 +1543,15 @@ def send_email(to_email, subject, html_body, wait=False):
 
 
 def email_wrapper(inner_html):
-    """Wraps any email's body content in the shared FADEDFORLESS look: solid
-    black background top to bottom, gold hairline accents, the crest logo
-    front and center."""
+    logo_url = SITE_URL.rstrip("/") + "/ffl-assets/logo.png"
     return f"""
-    <div style="background:#000000; padding:40px 16px;">
-        <div style="max-width:480px; margin:0 auto; background:#0d0d0d; border:1px solid #D4AF37; border-radius:14px; overflow:hidden; font-family:Arial, Helvetica, sans-serif; box-shadow:0 0 0 1px rgba(212,175,55,0.15);">
-            <div style="height:2px; background:linear-gradient(90deg, transparent, #D4AF37, transparent);"></div>
-            <div style="padding:30px 26px; color:#EDEAE2; font-size:15px; line-height:1.7;">
-                {inner_html}
-            </div>
-            <div style="height:1px; background:rgba(212,175,55,0.25);"></div>
-            <div style="padding:18px 24px; text-align:center; color:#D4AF37; font-size:12px; letter-spacing:1px; text-transform:uppercase;">
-                FADEDFORLESS &middot; Premium cuts. Fair prices.
-            </div>
-        </div>
-    </div>
-    """
+    <div style="background:#080808;color:#fafafa;padding:24px 14px;font:16px/1.55 Arial,sans-serif">
+      <div style="max-width:510px;margin:auto">
+        <img src="{logo_url}" alt="FadedForLess" width="94" height="94">
+        <div style="background:#161616;border:1px solid #383838;border-radius:16px;padding:24px">{inner_html}</div>
+        <p style="color:#bbb;text-align:center;letter-spacing:1px">FadedForLess · Cuts by Freddie</p>
+      </div>
+    </div>"""
 
 
 def pretty_appt(service, appt_date_iso, appt_time):
@@ -1667,7 +1575,7 @@ def build_ics_bytes(summary, appt_date_iso, appt_time, price, description=""):
     duration = PRICE_TO_DURATION_MINUTES.get(price, 45)
     end_dt = start_dt + timedelta(minutes=duration)
     uid = f"{appt_date_iso}-{appt_time}-{random.randint(1000,9999)}@fadedforless".replace(" ", "")
-    dtstamp = datetime.now().strftime("%Y%m%dT%H%M%SZ")
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def esc(text):
         return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
@@ -1680,8 +1588,8 @@ def build_ics_bytes(summary, appt_date_iso, appt_time, price, description=""):
         "BEGIN:VEVENT\r\n"
         f"UID:{uid}\r\n"
         f"DTSTAMP:{dtstamp}\r\n"
-        f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%S')}\r\n"
-        f"DTEND:{end_dt.strftime('%Y%m%dT%H%M%S')}\r\n"
+        f"DTSTART:{start_dt.replace(tzinfo=shop.SHOP).astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}\r\n"
+        f"DTEND:{end_dt.replace(tzinfo=shop.SHOP).astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}\r\n"
         f"SUMMARY:{esc(summary)}\r\n"
         f"DESCRIPTION:{esc(description)}\r\n"
         "LOCATION:FADEDFORLESS Barbershop\r\n"
@@ -1702,7 +1610,7 @@ def build_ics_bytes_multi(events):
     def esc(text):
         return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
-    dtstamp = datetime.now().strftime("%Y%m%dT%H%M%SZ")
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     vevents = []
     for summary, appt_date_iso, appt_time, price, description in events:
         try:
@@ -1716,8 +1624,8 @@ def build_ics_bytes_multi(events):
             "BEGIN:VEVENT\r\n"
             f"UID:{uid}\r\n"
             f"DTSTAMP:{dtstamp}\r\n"
-            f"DTSTART:{start_dt.strftime('%Y%m%dT%H%M%S')}\r\n"
-            f"DTEND:{end_dt.strftime('%Y%m%dT%H%M%S')}\r\n"
+            f"DTSTART:{start_dt.replace(tzinfo=shop.SHOP).astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}\r\n"
+            f"DTEND:{end_dt.replace(tzinfo=shop.SHOP).astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}\r\n"
             f"SUMMARY:{esc(summary)}\r\n"
             f"DESCRIPTION:{esc(description)}\r\n"
             "LOCATION:FADEDFORLESS Barbershop\r\n"
@@ -1769,7 +1677,7 @@ def save_calendar_export_state(state):
 
 def notify_signup(name, email, referral_applied=False):
     referral_note = (
-        "<p style=\"color:#F1D98B;\"><strong>Your referral code is on file</strong> - "
+        "<p style=\"color:#fafafa;\"><strong>Your referral code is on file</strong> - "
         "once you come in and get your first haircut, you AND your friend will each get "
         "$10 in credit, automatically.</p>"
         if referral_applied else ""
@@ -1988,7 +1896,7 @@ def check_customer_frequencies():
                         f"({last_appt_date.strftime('%b %d, %Y')}).</p>"
                         "<p>Due for a fresh one? Grab a time whenever works for you.</p>"
                         f'<p style="text-align:center; margin:26px 0;">'
-                        f'<a href="{BOOK_NOW_URL}" style="display:inline-block; background:#D4AF37; '
+                        f'<a href="{BOOK_NOW_URL}" style="display:inline-block; background:#f7f7f8; '
                         f'color:#0d0d0d; text-decoration:none; font-weight:700; padding:12px 26px; '
                         f'border-radius:8px;">Book Now</a></p>'
                         "<p>- FADEDFORLESS</p>"
@@ -2008,8 +1916,7 @@ def check_customer_frequencies():
 
 
 # ----------------------------------------------------------------------------
-# ROUTING (query params drive the "pages")
-# ----------------------------------------------------------------------------
+# Page routing
 if "user" not in st.session_state:
     st.session_state.user = None
 
@@ -2029,1734 +1936,152 @@ current_page = qp.get("page", "Home")
 if current_page not in VALID_PAGES:
     current_page = "Home"
 
-# ----------------------------------------------------------------------------
-# GLOBAL CSS
-# ----------------------------------------------------------------------------
-raw_html(
-    """
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap');
-
-    :root{
-        --gold:#D4AF37;
-        --gold-light:#F1D98B;
-        --gold-soft:rgba(212,175,55,0.15);
-        --black:#070707;
-        --charcoal:#121212;
-        --charcoal-2:#181818;
-        --charcoal-3:#1f1f1f;
-        --text-muted:#b8b3a8;
-        --premium-black:#0a0a0a;
-    }
-
-    /* ---------- HIDE STREAMLIT CHROME ---------- */
-    #MainMenu {visibility:hidden;}
-    footer {visibility:hidden;}
-    header[data-testid="stHeader"]{
-        background:transparent;
-        height:0;
-        pointer-events:none;
-    }
-    div[data-testid="stToolbar"]{display:none;}
-    div[data-testid="stDecoration"]{display:none;}
-    div[data-testid="stStatusWidget"]{display:none;}
-    #stDecoration{display:none;}
-    .stDeployButton{display:none;}
-
-    /* ---------- BASE ---------- */
-    html, body, [class*="css"]{
-        font-family:'Inter', sans-serif;
-    }
-    .stApp{
-        background:
-            radial-gradient(circle at 15% 0%, rgba(212,175,55,0.06), transparent 40%),
-            radial-gradient(circle at 85% 20%, rgba(212,175,55,0.05), transparent 35%),
-            var(--black);
-        color:#EDEAE2;
-    }
-    .block-container{
-        padding-top:0rem;
-        padding-bottom:2rem;
-        max-width:100%;
-    }
-    h1,h2,h3,h4{
-        font-family:'Playfair Display', serif;
-        color:#F5F1E6;
-        letter-spacing:0.5px;
-    }
-    p, span, li, label{
-        font-family:'Inter', sans-serif;
-        color:var(--text-muted);
-        line-height:1.7;
-    }
-    a{ text-decoration:none; }
-    hr{ border-color: rgba(212,175,55,0.2); }
-
-    .gold{ color:var(--gold); }
-    .gold-grad{
-        background: linear-gradient(120deg, var(--gold-light), var(--gold) 55%, #a67c1f);
-        -webkit-background-clip:text;
-        background-clip:text;
-        color:transparent;
-    }
-
-    /* ---------- NAVBAR ---------- */
-    /* Real Streamlit container (from st.container(key="site_navbar")) —
-       gets the sticky/blur header treatment that used to live on a plain div. */
-    .st-key-site_navbar{
-        position:sticky;
-        top:0;
-        z-index:999;
-        background:rgba(7,7,7,0.92);
-        backdrop-filter:blur(10px);
-        -webkit-backdrop-filter:blur(10px);
-        border-bottom:1px solid rgba(212,175,55,0.25);
-        padding:14px 32px;
-    }
-    .st-key-site_navbar [data-testid="stHorizontalBlock"]{
-        max-width:1200px;
-        margin:0 auto;
-        align-items:center;
-    }
-    .brand{
-        font-family:'Playfair Display', serif;
-        font-weight:800;
-        font-size:1.4rem;
-        letter-spacing:2px;
-        color:#F5F1E6;
-        white-space:nowrap;
-    }
-    .brand span{ color:var(--gold); }
-    .nav-account{
-        font-size:0.8rem;
-        color:var(--gold-light);
-        border:1px solid rgba(212,175,55,0.4);
-        padding:6px 14px;
-        border-radius:20px;
-        white-space:nowrap;
-        text-align:center;
-    }
-    /* Nav buttons: real st.button widgets, restyled to look like text links
-       instead of the site-wide gold pill CTA. Bigger min-height/padding than
-       before gives them a comfortably large, reliable click/tap target. */
-    .st-key-site_navbar .stButton{ margin:0; }
-    .st-key-site_navbar .stButton > button{
-        background:transparent !important;
-        box-shadow:none !important;
-        border:none !important;
-        color:#FFFFFF !important;
-        font-size:0.82rem !important;
-        font-weight:600 !important;
-        letter-spacing:1px !important;
-        text-transform:uppercase;
-        min-height:46px;
-        padding:10px 12px !important;
-        border-radius:6px !important;
-        border-bottom:2px solid transparent !important;
-        cursor:pointer;
-        -webkit-tap-highlight-color:transparent;
-        touch-action:manipulation;
-        transition:color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
-    }
-    .st-key-site_navbar .stButton > button:hover{
-        color:var(--gold) !important;
-        background:rgba(212,175,55,0.08) !important;
-        transform:none;
-        box-shadow:none !important;
-    }
-    .st-key-site_navbar .stButton > button[kind="primary"]{
-        color:var(--gold) !important;
-        border-bottom:2px solid var(--gold) !important;
-    }
-    /* Nav buttons are transparent, not gold-filled, so their labels stay
-       white/gold — not the premium-black used on solid gold CTA buttons. */
-    .st-key-site_navbar .stButton > button p, .st-key-site_navbar .stButton > button span, .st-key-site_navbar .stButton > button div{
-        color:inherit !important;
-    }
-
-
-    /* ---------- BUTTONS (HTML links styled as buttons) ---------- */
-    .btn{
-        display:inline-block;
-        padding:14px 34px;
-        font-size:0.85rem;
-        font-weight:700;
-        letter-spacing:1.5px;
-        text-transform:uppercase;
-        border-radius:2px;
-        transition:all 0.3s ease;
-        cursor:pointer;
-        border:1px solid transparent;
-    }
-    .btn-primary{
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:#0a0a0a !important;
-        box-shadow:0 8px 24px rgba(212,175,55,0.25);
-    }
-    .btn-primary:hover{
-        transform:translateY(-2px);
-        box-shadow:0 12px 30px rgba(212,175,55,0.4);
-        filter:brightness(1.05);
-    }
-    .btn-outline{
-        background:transparent;
-        color:var(--gold-light) !important;
-        border:1px solid rgba(212,175,55,0.6);
-    }
-    .btn-outline:hover{
-        background:rgba(212,175,55,0.1);
-        border-color:var(--gold);
-        transform:translateY(-2px);
-    }
-
-    /* ---------- STREAMLIT WIDGETS (forms, inputs, buttons) ---------- */
-    .stTextInput input, .stTextArea textarea, .stDateInput input, .stNumberInput input{
-        background:var(--charcoal-2) !important;
-        color:#EDEAE2 !important;
-        border:1px solid rgba(212,175,55,0.3) !important;
-        border-radius:6px !important;
-    }
-    .stTextInput input:focus, .stTextArea textarea:focus, .stDateInput input:focus{
-        border-color:var(--gold) !important;
-        box-shadow:0 0 0 1px rgba(212,175,55,0.4) !important;
-    }
-    div[data-baseweb="select"] > div{
-        background:var(--charcoal-2) !important;
-        border:1px solid rgba(212,175,55,0.3) !important;
-        color:#EDEAE2 !important;
-        border-radius:6px !important;
-    }
-    div[data-baseweb="popover"] li{
-        background:var(--charcoal-2) !important;
-        color:#EDEAE2 !important;
-    }
-    .stForm{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.2);
-        border-radius:12px;
-        padding:34px 34px 20px 34px;
-    }
-    /* Streamlit auto-adds a "Press Enter to submit form" hint under every
-       text input inside a st.form (login_form, signup_form). It's not our
-       text, so there's nothing to edit in Python — just hide the element
-       Streamlit renders it in. */
-    [data-testid="InputInstructions"]{
-        display:none !important;
-    }
-    .stButton>button, .stFormSubmitButton>button{
-        background:linear-gradient(120deg, var(--gold-light), var(--gold)) !important;
-        color:#0a0a0a !important;
-        border:none !important;
-        font-weight:700 !important;
-        letter-spacing:1px !important;
-        text-transform:uppercase;
-        font-size:0.82rem !important;
-        border-radius:4px !important;
-        padding:10px 22px !important;
-        transition:all 0.25s ease !important;
-    }
-    .stButton>button:hover, .stFormSubmitButton>button:hover{
-        transform:translateY(-2px);
-        box-shadow:0 10px 24px rgba(212,175,55,0.35);
-    }
-    /* The line above only colors the <button> element itself, but Streamlit
-       renders the visible label inside a nested <p> — and the earlier
-       "p, span, li, label{ color:var(--text-muted) }" rule wins over an
-       inherited color no matter how the parent was styled, !important or
-       not, because a direct rule on the child always beats inheritance.
-       Target the label text directly so every gold button (Book Now, Book
-       Full Haircut, Book Fade or Trim, etc.) actually shows premium black. */
-    .stButton>button p, .stButton>button span, .stButton>button div,
-    .stFormSubmitButton>button p, .stFormSubmitButton>button span, .stFormSubmitButton>button div{
-        color:var(--premium-black) !important;
-    }
-    .stTabs [data-baseweb="tab-list"]{
-        gap:6px;
-        border-bottom:1px solid rgba(212,175,55,0.2);
-    }
-    .stTabs [data-baseweb="tab"]{
-        color:var(--text-muted);
-        font-weight:600;
-        letter-spacing:0.5px;
-        text-transform:uppercase;
-        font-size:0.85rem;
-    }
-    .stTabs [aria-selected="true"]{
-        color:var(--gold) !important;
-        border-bottom-color:var(--gold) !important;
-    }
-    .stAlert{
-        border-radius:8px;
-    }
-    label, .stMarkdown p{ color:#D9D4C7; }
-
-    /* ---------- HERO ---------- */
-    .hero{
-        position:relative;
-        min-height:88vh;
-        display:flex;
-        align-items:center;
-        overflow:hidden;
-        border-bottom:1px solid rgba(212,175,55,0.2);
-    }
-    .hero-bg{
-        position:absolute;
-        inset:0;
-        background-image:linear-gradient(100deg, rgba(7,7,7,0.96) 30%, rgba(7,7,7,0.55) 65%, rgba(7,7,7,0.25) 100%), url('__IMG_HERO__');
-        background-size:cover;
-        background-position:center 30%;
-    }
-    .hero-content{
-        position:relative;
-        z-index:2;
-        max-width:1200px;
-        margin:0 auto;
-        padding:0 32px;
-        width:100%;
-    }
-    .eyebrow{
-        letter-spacing:4px;
-        text-transform:uppercase;
-        color:var(--gold);
-        font-size:0.78rem;
-        font-weight:700;
-        margin-bottom:18px;
-        display:flex;
-        align-items:center;
-        gap:12px;
-    }
-    .eyebrow::before{
-        content:"";
-        width:36px;
-        height:1px;
-        background:var(--gold);
-        display:inline-block;
-    }
-    .hero-title{
-        font-size:clamp(2.1rem, 9vw, 5rem);
-        line-height:1.02;
-        font-weight:800;
-        margin:0 0 20px 0;
-        max-width:800px;
-        white-space:nowrap;
-    }
-    .hero-title .title-break{ display:none; }
-    .hero-tagline{
-        font-size:1.35rem;
-        color:#E8E3D6;
-        font-weight:500;
-        max-width:620px;
-        margin-bottom:14px;
-        font-family:'Playfair Display', serif;
-        font-style:italic;
-    }
-    .hero-desc{
-        font-size:1.02rem;
-        max-width:560px;
-        margin-bottom:10px;
-    }
-
-    /* Hero CTA buttons are real Streamlit buttons rendered just below the
-       hero block; pull them up visually so they sit where the old inline
-       .hero-btns row used to be. */
-    .st-key-hero_cta{
-        position:relative;
-        z-index:5;
-        max-width:1200px;
-        margin:-64px auto 30px auto;
-        padding:0 32px;
-    }
-    .st-key-hero_cta .stButton > button{ min-width:170px; }
-    .st-key-hero_cta .stButton > button[kind="secondary"]{
-        background:transparent !important;
-        color:var(--gold-light) !important;
-        border:1px solid rgba(212,175,55,0.6) !important;
-        box-shadow:none !important;
-    }
-    .st-key-hero_cta .stButton > button[kind="secondary"] p, .st-key-hero_cta .stButton > button[kind="secondary"] span, .st-key-hero_cta .stButton > button[kind="secondary"] div{
-        color:inherit !important;
-    }
-    .st-key-hero_cta .stButton > button[kind="secondary"]:hover{
-        background:rgba(212,175,55,0.1) !important;
-        border-color:var(--gold) !important;
-    }
-
-    /* ---------- SECTION SHELL ---------- */
-    .section{
-        max-width:1200px;
-        margin:0 auto;
-        padding:100px 32px;
-    }
-    .section-tight{ padding:70px 32px; }
-    .section-head{ margin-bottom:56px; }
-    .section-head .eyebrow{ justify-content:flex-start; }
-    .section-title{ font-size:2.6rem; margin-bottom:14px; }
-    .section-sub{ max-width:600px; font-size:1.05rem; }
-    .divider{
-        width:70px;
-        height:2px;
-        background:linear-gradient(90deg, var(--gold), transparent);
-        margin:20px 0 0 0;
-    }
-
-    /* ---------- ABOUT ---------- */
-    .about-wrap{
-        display:grid;
-        grid-template-columns:1.05fr 1fr;
-        gap:70px;
-        align-items:center;
-    }
-    .about-img-frame{
-        position:relative;
-        border:1px solid rgba(212,175,55,0.35);
-        padding:14px;
-        border-radius:4px;
-    }
-    .about-img-frame img{
-        width:100%;
-        display:block;
-        border-radius:2px;
-        filter:grayscale(15%) contrast(1.05);
-    }
-    .about-quote{
-        font-family:'Playfair Display', serif;
-        font-style:italic;
-        font-size:1.28rem;
-        color:#F1EADB;
-        line-height:1.65;
-        border-left:2px solid var(--gold);
-        padding-left:26px;
-        margin:26px 0 30px 0;
-    }
-    .pillars{
-        display:grid;
-        grid-template-columns:1fr 1fr;
-        gap:16px;
-        margin-top:10px;
-    }
-    .pillar{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.15);
-        border-radius:6px;
-        padding:16px 18px;
-        font-size:0.92rem;
-        color:#E9E4D6;
-        font-weight:500;
-        transition:border-color 0.25s ease, transform 0.25s ease;
-    }
-    .pillar:hover{
-        border-color:rgba(212,175,55,0.55);
-        transform:translateY(-3px);
-    }
-    .pillar b{ color:var(--gold); }
-
-    /* ---------- PRICING ---------- */
-    .price-grid{
-        display:grid;
-        grid-template-columns:1fr 1.12fr;
-        gap:34px;
-        align-items:stretch;
-    }
-    .price-card{
-        background:linear-gradient(180deg, var(--charcoal-2), var(--charcoal));
-        border:1px solid rgba(212,175,55,0.22);
-        border-radius:10px;
-        overflow:hidden;
-        display:flex;
-        flex-direction:column;
-        transition:transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
-        position:relative;
-    }
-    .price-card:hover{
-        transform:translateY(-6px);
-        box-shadow:0 22px 45px rgba(0,0,0,0.45);
-        border-color:rgba(212,175,55,0.55);
-    }
-    .price-card.featured{
-        border:1px solid rgba(212,175,55,0.75);
-        box-shadow:0 0 0 1px rgba(212,175,55,0.15), 0 25px 60px rgba(212,175,55,0.12);
-    }
-    .price-card-img{
-        height:230px;
-        background-size:cover;
-        background-position:center;
-        position:relative;
-    }
-    .price-card-img::after{
-        content:"";
-        position:absolute; inset:0;
-        background:linear-gradient(180deg, rgba(7,7,7,0.05), var(--charcoal-2) 96%);
-    }
-    /* The "One service..." / "The full service..." note at the bottom of
-       each pricing card was the same gold color on both, making the two
-       cards blend together. Give the $10 card a cooler silver tag and
-       keep the $15 (featured) card's tag gold, so they read as visually
-       distinct at a glance — the Book buttons below are untouched. */
-    .price-card .price-line .gold-tag{
-        background:linear-gradient(120deg, #d7dade, #9aa1a8);
-        color:#0a0a0a !important;
-    }
-    .price-card.featured .price-line .gold-tag{
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:var(--premium-black) !important;
-    }
-    .badge{
-        position:absolute;
-        top:18px; right:18px;
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:#0a0a0a;
-        font-size:0.68rem;
-        font-weight:800;
-        letter-spacing:1.5px;
-        text-transform:uppercase;
-        padding:7px 14px;
-        border-radius:20px;
-        z-index:2;
-        box-shadow:0 6px 16px rgba(0,0,0,0.35);
-    }
-    .price-card-body{
-        padding:32px 30px 34px 30px;
-        flex:1;
-        display:flex;
-        flex-direction:column;
-    }
-    .price-name{
-        text-transform:uppercase;
-        letter-spacing:2px;
-        font-size:0.82rem;
-        color:var(--gold);
-        font-weight:700;
-        margin-bottom:10px;
-    }
-    .price-amount{
-        font-family:'Playfair Display', serif;
-        font-size:3.2rem;
-        font-weight:700;
-        color:#F7F3E7;
-        margin-bottom:4px;
-        line-height:1;
-    }
-    .price-meta{
-        display:flex;
-        gap:14px;
-        margin:14px 0 20px 0;
-        flex-wrap:wrap;
-    }
-    .chip{
-        border:1px solid rgba(212,175,55,0.35);
-        color:#E9E4D6;
-        font-size:0.78rem;
-        font-weight:600;
-        letter-spacing:0.5px;
-        padding:6px 14px;
-        border-radius:20px;
-        background:rgba(212,175,55,0.06);
-    }
-    .price-desc{ font-size:0.98rem; margin-bottom:22px; color:#E9E4D6; }
-    .price-line{
-        margin-top:auto;
-        padding-top:18px;
-        border-top:1px solid rgba(212,175,55,0.15);
-    }
-
-    /* ---------- GOLD TAG ----------
-       Solid gold-gradient chip used for any short note/label sitting inside
-       a gold-bordered box. Text is always premium black for max contrast —
-       the same treatment already used on .badge and the primary buttons. */
-    .gold-tag{
-        display:inline-block;
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:var(--premium-black) !important;
-        font-weight:600;
-        font-style:normal;
-        font-size:0.82rem;
-        letter-spacing:0.3px;
-        padding:6px 13px;
-        border-radius:6px;
-    }
-
-    /* ---------- FREE BADGE ----------
-       Small celebratory tag shown wherever a booking's price is $0 —
-       either a redeemed loyalty free-cut or referral credit that fully
-       covers the price. Deliberately louder than .gold-tag (a little
-       bounce) so it reads as a reward, not just another price label. */
-    @keyframes free-badge-pop{
-        0%{ transform:scale(0.7); opacity:0; }
-        60%{ transform:scale(1.12); opacity:1; }
-        100%{ transform:scale(1); }
-    }
-    .free-badge{
-        display:inline-block;
-        background:linear-gradient(120deg, #F1D98B, #D4AF37 55%, #a67c1f);
-        color:var(--premium-black) !important;
-        font-weight:800;
-        font-style:normal;
-        font-size:0.85rem;
-        letter-spacing:0.5px;
-        padding:5px 12px;
-        border-radius:999px;
-        box-shadow:0 0 14px rgba(212,175,55,0.55);
-        animation:free-badge-pop 0.45s cubic-bezier(.34,1.56,.64,1);
-    }
-
-    .st-key-pricing_cta{
-        max-width:700px;
-        margin:10px auto 60px auto;
-        padding:0 32px;
-    }
-
-    /* "Press this card to book it" buttons — real Streamlit buttons placed
-       directly under each price card, restyled to read as part of the card
-       instead of a generic Streamlit button. Using a real button (not a raw
-       <a href>) keeps the logged-in session intact on click. */
-    .st-key-price_link_10 .stButton>button, .st-key-price_link_15 .stButton>button{
-        width:100%;
-        margin-top:-14px;
-        border-radius:0 0 10px 10px !important;
-    }
-
-    .strip{
-        display:grid;
-        grid-template-columns:repeat(3, 1fr);
-        gap:20px;
-    }
-    .strip img{
-        width:100%;
-        height:230px;
-        object-fit:cover;
-        border-radius:6px;
-        border:1px solid rgba(212,175,55,0.18);
-        filter:grayscale(20%) contrast(1.05);
-        transition:filter 0.3s ease, transform 0.3s ease;
-    }
-    .strip img:hover{
-        filter:grayscale(0%) contrast(1.1);
-        transform:scale(1.02);
-    }
-
-    /* ---------- STYLE SHOWCASE (Home page "The Craft") ---------- */
-    .style-grid{
-        display:grid;
-        grid-template-columns:repeat(3, 1fr);
-        gap:20px;
-    }
-    .style-card{
-        position:relative;
-        border-radius:8px;
-        overflow:hidden;
-        border:1px solid rgba(212,175,55,0.22);
-        transition:transform 0.3s ease, border-color 0.3s ease;
-    }
-    .style-card:hover{
-        transform:translateY(-4px);
-        border-color:rgba(212,175,55,0.6);
-    }
-    .style-card img{
-        width:100%;
-        height:280px;
-        object-fit:cover;
-        display:block;
-        filter:grayscale(10%) contrast(1.05);
-        transition:filter 0.3s ease, transform 0.4s ease;
-    }
-    .style-card:hover img{
-        filter:grayscale(0%) contrast(1.1);
-        transform:scale(1.05);
-    }
-    .style-label{
-        position:absolute;
-        left:0; right:0; bottom:0;
-        padding:16px 18px;
-        background:linear-gradient(0deg, rgba(7,7,7,0.95) 20%, transparent 100%);
-    }
-    .style-label .name{
-        font-family:'Playfair Display', serif;
-        font-size:1.15rem;
-        font-weight:700;
-        color:#F5F1E6;
-    }
-    .style-label .tag{
-        display:block;
-        margin-top:4px;
-        font-size:0.72rem;
-        letter-spacing:1.5px;
-        text-transform:uppercase;
-        color:var(--gold-light);
-        font-weight:700;
-    }
-
-    /* ---------- CLICK-TO-ENLARGE LIGHTBOX (Craft section images) ---------- */
-    .craft-item{
-        display:contents;
-    }
-    .lb-toggle{
-        position:absolute;
-        opacity:0;
-        pointer-events:none;
-        width:0; height:0;
-    }
-    label.style-card{
-        display:block;
-        cursor:zoom-in;
-    }
-    .lb-overlay{
-        display:none;
-        position:fixed;
-        inset:0;
-        z-index:9999;
-        background:rgba(5,5,5,0.94);
-        align-items:center;
-        justify-content:center;
-        cursor:zoom-out;
-        padding:40px;
-    }
-    .lb-overlay img{
-        max-width:min(90vw, 900px);
-        max-height:88vh;
-        object-fit:contain;
-        border:2px solid var(--gold);
-        border-radius:10px;
-        box-shadow:0 20px 60px rgba(0,0,0,0.6);
-    }
-    .lb-close{
-        position:fixed;
-        top:18px; right:24px;
-        width:42px; height:42px;
-        border-radius:50%;
-        background:rgba(255,255,255,0.08);
-        border:1px solid rgba(212,175,55,0.5);
-        color:#F5F1E6;
-        font-size:1.6rem;
-        line-height:40px;
-        text-align:center;
-        cursor:pointer;
-    }
-    /* Scoped to each .craft-item so opening one card never lights up another
-       card's overlay — the general-sibling selector only ever sees siblings
-       within the same (display:contents) wrapper. */
-    .craft-item .lb-toggle:checked ~ .lb-overlay{
-        display:flex;
-    }
-
-    /* ---------- INSTAGRAM ---------- */
-    .insta-panel{
-        text-align:center;
-        max-width:720px;
-        margin:0 auto;
-        padding:80px 40px;
-        background:
-            radial-gradient(circle at 50% 0%, rgba(212,175,55,0.08), transparent 60%),
-            var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.25);
-        border-radius:14px;
-    }
-    .insta-icon{
-        width:70px; height:70px;
-        margin:0 auto 26px auto;
-        border-radius:18px;
-        background:linear-gradient(45deg,#f9ce34,#ee2a7b,#6228d7);
-        display:flex; align-items:center; justify-content:center;
-        font-size:1.8rem;
-        box-shadow:0 10px 26px rgba(0,0,0,0.4);
-    }
-    .insta-handle{
-        font-family:'Playfair Display', serif;
-        font-size:2.2rem;
-        color:#F5F1E6;
-        margin-bottom:10px;
-    }
-    .insta-sub{ margin-bottom:34px; color:#E9E4D6; }
-    .btn-insta{
-        display:inline-block;
-        padding:16px 42px;
-        font-size:0.9rem;
-        font-weight:800;
-        letter-spacing:2px;
-        text-transform:uppercase;
-        border-radius:3px;
-        color:#0a0a0a !important;
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        box-shadow:0 10px 28px rgba(212,175,55,0.3);
-        transition:all 0.3s ease;
-    }
-    .btn-insta:hover{
-        transform:translateY(-3px);
-        box-shadow:0 16px 36px rgba(212,175,55,0.45);
-    }
-
-    /* ---------- BOOKING ---------- */
-    .booking-head{ text-align:center; margin-bottom:44px; }
-    .appt-card{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.22);
-        border-radius:10px;
-        padding:20px 24px;
-        margin-bottom:14px;
-        display:flex;
-        justify-content:space-between;
-        align-items:center;
-        flex-wrap:wrap;
-        gap:12px;
-    }
-    .appt-service{ color:#F5F1E6; font-weight:700; font-size:1.02rem; }
-    .appt-meta{ margin-top:6px; }
-    .status-pill{
-        padding:5px 14px;
-        border-radius:20px;
-        font-size:0.72rem;
-        font-weight:800;
-        letter-spacing:1px;
-        text-transform:uppercase;
-    }
-    .status-Confirmed{ background:rgba(212,175,55,0.15); color:var(--gold-light); border:1px solid rgba(212,175,55,0.4); }
-    .status-Cancelled{ background:rgba(200,60,60,0.12); color:#e28080; border:1px solid rgba(200,60,60,0.35); }
-
-    /* ---------- BOOKING PANEL (Book Now page redesign) ---------- */
-    /* Wraps the whole "Book an Appointment" form in the same dark card
-       treatment used elsewhere on the site (see .stForm), so it reads as
-       one cohesive panel instead of loose widgets floating on the page.
-       Pure CSS on an existing st.container(key=...) — no extra widgets,
-       no performance cost. */
-    .st-key-booking_widget{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.22);
-        border-radius:12px;
-        padding:30px 30px 26px 30px;
-        margin-bottom:26px;
-    }
-    .st-key-customer_header{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.18);
-        border-radius:12px;
-        padding:18px 24px;
-        margin-bottom:22px;
-    }
-    /* Step labels that break the booking form into clear, ordered sections
-       (Service / Date & Time / Notes) instead of one long stack of
-       widgets. */
-    .booking-step-label{
-        display:flex;
-        align-items:center;
-        gap:10px;
-        margin:26px 0 14px 0;
-        text-transform:uppercase;
-        letter-spacing:1.5px;
-        font-size:0.78rem;
-        font-weight:700;
-        color:var(--gold-light);
-    }
-    .booking-step-label:first-child{ margin-top:0; }
-    .booking-step-label .step-num{
-        display:inline-flex;
-        align-items:center;
-        justify-content:center;
-        width:22px; height:22px;
-        border-radius:50%;
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:var(--premium-black);
-        font-size:0.72rem;
-        font-weight:800;
-        flex-shrink:0;
-    }
-    /* Visual, tappable service cards replacing the plain dropdown. Reuses
-       the same base64 images already loaded for the Pricing page, so
-       there's no extra network/image cost. */
-    .service-card{
-        background:var(--charcoal-3);
-        border:1px solid rgba(212,175,55,0.2);
-        border-radius:10px;
-        overflow:hidden;
-        transition:border-color 0.2s ease, box-shadow 0.2s ease;
-        margin-bottom:8px;
-    }
-    .service-card.selected{
-        border:1px solid var(--gold);
-        box-shadow:0 0 0 1px rgba(212,175,55,0.25);
-    }
-    .service-card-img{
-        height:86px;
-        background-size:cover;
-        background-position:center;
-    }
-    .service-card-body{ padding:12px 14px 14px 14px; position:relative; }
-    .service-card-name{ color:#F5F1E6; font-weight:700; font-size:0.92rem; }
-    .service-card-price{ color:var(--gold); font-weight:800; font-size:1.15rem; margin:2px 0 6px 0; }
-    .service-card-check{
-        position:absolute;
-        top:10px; right:12px;
-        color:var(--gold);
-        font-size:1rem;
-    }
-    .slots-caption{
-        color:#847f72;
-        font-size:0.8rem;
-        margin-top:6px;
-    }
-    /* Live summary of the current selection, shown just above the Confirm
-       button so there's no doubt what's about to be booked. */
-    .booking-summary{
-        background:var(--charcoal-3);
-        border-left:3px solid var(--gold);
-        border-radius:6px;
-        padding:14px 18px;
-        margin:22px 0 18px 0;
-    }
-    .booking-summary-label{
-        text-transform:uppercase;
-        letter-spacing:1px;
-        font-size:0.68rem;
-        color:#847f72;
-        margin-bottom:4px;
-    }
-    .booking-summary-line{ color:#F5F1E6; font-weight:700; font-size:0.98rem; }
-    .appt-group-label{
-        text-transform:uppercase;
-        letter-spacing:1.5px;
-        font-size:0.78rem;
-        font-weight:700;
-        color:var(--gold);
-        margin:22px 0 12px 0;
-    }
-    .appt-group-label:first-of-type{ margin-top:0; }
-
-    /* ---------- REWARDS (loyalty punch card + referral program) ---------- */
-    .rewards-card{
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.22);
-        border-radius:12px;
-        padding:26px 28px;
-        margin-bottom:22px;
-    }
-    .rewards-card-title{
-        font-family:'Playfair Display', serif;
-        font-size:1.35rem;
-        color:#F5F1E6;
-        margin-bottom:4px;
-    }
-    .rewards-card-sub{ color:#847f72; font-size:0.9rem; margin-bottom:18px; }
-    .punch-row{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
-    .punch{
-        width:44px; height:44px;
-        border-radius:50%;
-        display:flex; align-items:center; justify-content:center;
-        font-size:1.1rem;
-        border:1.5px dashed rgba(212,175,55,0.4);
-        color:#4a463d;
-        flex-shrink:0;
-    }
-    .punch.filled{
-        border:1.5px solid var(--gold);
-        background:linear-gradient(120deg, var(--gold-light), var(--gold));
-        color:var(--premium-black);
-        font-weight:800;
-    }
-    .reward-banner{
-        background:linear-gradient(120deg, rgba(212,175,55,0.18), rgba(212,175,55,0.05));
-        border:1px solid rgba(212,175,55,0.5);
-        border-radius:8px;
-        padding:14px 18px;
-        color:var(--gold-light);
-        font-weight:700;
-        margin-top:8px;
-    }
-    .referral-code-box{
-        display:flex;
-        align-items:center;
-        justify-content:space-between;
-        gap:14px;
-        background:var(--charcoal-3);
-        border:1px dashed rgba(212,175,55,0.45);
-        border-radius:8px;
-        padding:16px 20px;
-        margin:6px 0 16px 0;
-        flex-wrap:wrap;
-    }
-    .referral-code{
-        font-family:'Playfair Display', serif;
-        font-size:1.5rem;
-        letter-spacing:3px;
-        color:var(--gold-light);
-        font-weight:700;
-    }
-    .credit-balance-line{
-        font-size:1.6rem;
-        font-weight:800;
-        color:var(--gold);
-        font-family:'Playfair Display', serif;
-    }
-
-    /* ---------- ADMIN SCHEDULE / CALENDAR ---------- */
-    .cal-grid{
-        display:grid;
-        grid-template-columns:repeat(7, 1fr);
-        gap:6px;
-        margin:20px 0 10px 0;
-    }
-    .cal-dow{
-        text-align:center;
-        font-size:0.72rem;
-        letter-spacing:1px;
-        text-transform:uppercase;
-        color:var(--gold);
-        font-weight:700;
-        padding-bottom:6px;
-    }
-    .cal-cell{
-        min-height:76px;
-        border:1px solid rgba(212,175,55,0.15);
-        border-radius:8px;
-        background:var(--charcoal-2);
-        padding:8px;
-        position:relative;
-    }
-    .cal-cell.empty{ background:transparent; border-color:transparent; }
-    .cal-cell.today{ border-color:rgba(212,175,55,0.7); }
-    .cal-daynum{ font-size:0.85rem; color:#EDEAE2; font-weight:600; }
-    .cal-count{
-        margin-top:8px;
-        display:inline-block;
-        background:rgba(212,175,55,0.18);
-        color:var(--gold-light);
-        font-size:0.7rem;
-        font-weight:800;
-        padding:2px 8px;
-        border-radius:12px;
-    }
-    .admin-appt-row{
-        display:flex;
-        justify-content:space-between;
-        align-items:center;
-        flex-wrap:wrap;
-        gap:8px;
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.18);
-        border-radius:8px;
-        padding:14px 18px;
-        margin-bottom:10px;
-    }
-    .admin-appt-time{ color:var(--gold-light); font-weight:700; min-width:90px; }
-    .admin-appt-cust{ color:#F5F1E6; font-weight:600; margin-bottom:6px; }
-    .admin-appt-service{ margin-top:4px; }
-
-    /* ---------- FOOTER ---------- */
-    .footer{
-        border-top:1px solid rgba(212,175,55,0.18);
-        padding:40px 32px;
-        text-align:center;
-        color:#847f72;
-        font-size:0.82rem;
-        letter-spacing:1px;
-    }
-    .footer span{ color:var(--gold); }
-
-    /* ---------- COLLAPSIBLE MOBILE NAV (phone mode) ---------- */
-    /* When the hamburger menu is open, each page link is its own stacked
-       st.button inside the navbar's vertical block — give it a little
-       breathing room between links. */
-    .st-key-site_navbar [data-testid="stVerticalBlock"]{ gap:6px; }
-
-    /* "☰ Menu" toggle button — a normal nav-style button (inherits the
-       .st-key-site_navbar .stButton styling above), hidden on desktop where
-       every page link already shows inline. Only appears at phone widths. */
-    .st-key-mobile_menu_toggle_wrap{ display:none; }
-
-    /* ---------- RESPONSIVE ---------- */
-    @media (max-width: 900px){
-        .hero-title .title-break{ display:block; }
-        .about-wrap{ grid-template-columns:1fr; gap:36px; }
-        .price-grid{ grid-template-columns:1fr; }
-        .strip{ grid-template-columns:1fr; }
-
-        /* On desktop the CTA row is deliberately pulled up (negative
-           margin) so it overlaps the bottom of the hero image. On phone
-           the hero is shorter, so that same overlap dragged the row up
-           into the hero's border-bottom line — the gold hairline was
-           cutting straight through "View Pricing". Let it sit naturally
-           below the hero instead. */
-        .st-key-hero_cta{
-            margin-top:28px !important;
-        }
-
-        /* Show the hamburger toggle only on phone-width screens, and let
-           the logo / toggle / account badge wrap onto their own line if
-           they don't all fit side by side. */
-        .st-key-nav_top_row [data-testid="stHorizontalBlock"]{
-            flex-wrap:wrap !important;
-            row-gap:8px;
-        }
-        .st-key-mobile_menu_toggle_wrap{
-            display:block !important;
-        }
-        .st-key-mobile_menu_toggle_wrap .stButton>button{
-            font-size:0.7rem !important;
-            padding:8px 14px !important;
-            white-space:nowrap !important;
-        }
-
-        /* Page links collapse into a "Menu" dropdown: hidden entirely until
-           the hamburger toggle is pressed, then stacked vertically below
-           the logo/menu-button row. */
-        .st-key-nav_links_closed{ display:none !important; }
-        .st-key-nav_links_open{
-            display:block !important;
-            margin-top:10px;
-            padding-top:10px;
-            border-top:1px solid rgba(212,175,55,0.2);
-        }
-        .st-key-nav_links_open [data-testid="stHorizontalBlock"]{
-            flex-direction:column !important;
-            flex-wrap:nowrap !important;
-            gap:6px !important;
-        }
-        .st-key-nav_links_open [data-testid="stColumn"],
-        .st-key-nav_links_open [data-testid="column"]{
-            width:100% !important;
-            flex:1 1 100% !important;
-            min-width:0 !important;
-        }
-        .st-key-nav_links_open .stButton{ width:100% !important; }
-        .st-key-nav_links_open .stButton>button{
-            width:100% !important;
-            text-align:left !important;
-            justify-content:flex-start !important;
-            font-size:0.85rem !important;
-            padding:12px 16px !important;
-        }
-        .section{ padding:60px 20px; }
-        .pillars{ grid-template-columns:1fr; }
-
-        .wyg-step{ flex-direction:column !important; }
-        .wyg-step-img{ width:100% !important; height:180px; }
-        .wyg-step-body{ padding:18px 22px 22px 22px; }
-        .cut-picker-options{ flex-direction:column !important; }
-        .splash-title{ font-size:2.1rem !important; }
-        .splash-tagline{ font-size:0.95rem !important; }
-    }
-
-    /* ---------- CAMERA (un-mirrored preview) ----------
-       st.camera_input mirrors its live preview by default (like a selfie
-       cam), which is confusing when lining up a fade or checking a part —
-       what you see should match what actually gets captured. Force the
-       live <video> feed to display un-mirrored. */
-    div[data-testid="stCameraInput"] video{
-        transform:scaleX(1) !important;
-    }
-    div[data-testid="stCameraInputWebcamComponent"] video{
-        transform:scaleX(1) !important;
-    }
-
-    /* ---------- INTRO / SPLASH SCREEN ---------- */
-    .splash-screen{
-        position:fixed;
-        inset:0;
-        z-index:99999;
-        background:var(--black);
-        display:flex;
-        flex-direction:column;
-        align-items:center;
-        justify-content:center;
-        text-align:center;
-        animation:splashFadeOut 0.6s ease forwards;
-        animation-delay:2.1s;
-    }
-    .splash-title{
-        font-family:'Playfair Display', serif;
-        font-weight:800;
-        font-size:3.2rem;
-        letter-spacing:3px;
-        color:#F5F1E6;
-        opacity:0;
-        animation:splashRise 0.7s ease forwards;
-        animation-delay:0.15s;
-    }
-    .splash-title span{ color:var(--gold); }
-    .splash-tagline{
-        margin-top:14px;
-        font-size:1.05rem;
-        font-weight:600;
-        letter-spacing:2px;
-        text-transform:uppercase;
-        color:var(--gold-light);
-        opacity:0;
-        animation:splashRise 0.7s ease forwards;
-        animation-delay:0.85s;
-    }
-    @keyframes splashRise{
-        from{ opacity:0; transform:translateY(14px); }
-        to{ opacity:1; transform:translateY(0); }
-    }
-    @keyframes splashFadeOut{
-        from{ opacity:1; visibility:visible; }
-        to{ opacity:0; visibility:hidden; pointer-events:none; }
-    }
-
-    /* ---------- FLOATING "BOOK A CUT" BUTTON (mobile-first, sticky) ---------- */
-    .st-key-floating_book_cta{
-        position:fixed;
-        left:50%;
-        bottom:18px;
-        transform:translateX(-50%);
-        z-index:9998;
-        width:auto;
-    }
-    .st-key-floating_book_cta .stButton > button{
-        padding:12px 26px !important;
-        border-radius:30px !important;
-        font-size:0.78rem !important;
-        letter-spacing:1.5px !important;
-        box-shadow:0 10px 26px rgba(212,175,55,0.45) !important;
-        white-space:nowrap;
-    }
-
-    /* ---------- WHAT YOU GET (image step cards, scroll reveal) ---------- */
-    .wyg-steps{
-        display:flex;
-        flex-direction:column;
-        gap:26px;
-        max-width:760px;
-        margin:0 auto;
-    }
-    .wyg-step{
-        display:flex;
-        align-items:stretch;
-        gap:0;
-        background:var(--charcoal-2);
-        border:1px solid rgba(212,175,55,0.22);
-        border-radius:14px;
-        overflow:hidden;
-        opacity:0;
-        transform:translateY(30px);
-        transition:opacity 0.6s ease, transform 0.6s ease;
-    }
-    .wyg-step.visible{
-        opacity:1;
-        transform:translateY(0);
-    }
-    .wyg-step-img{
-        width:170px;
-        flex-shrink:0;
-        background-size:cover;
-        background-position:center;
-    }
-    .wyg-step-body{
-        padding:20px 26px;
-        display:flex;
-        flex-direction:column;
-        justify-content:center;
-    }
-    .wyg-step-num{
-        font-size:0.72rem;
-        letter-spacing:2px;
-        text-transform:uppercase;
-        color:var(--gold);
-        font-weight:700;
-        margin-bottom:6px;
-    }
-    .wyg-step-title{
-        font-family:'Playfair Display', serif;
-        font-size:1.5rem;
-        color:#F5F1E6;
-        margin-bottom:6px;
-    }
-    .wyg-step-title .check{ color:var(--gold); margin-left:8px; }
-    .wyg-step-desc{ font-size:0.95rem; margin:0; }
-
-    /* ---------- CHOOSE YOUR CUT (interactive picker) ---------- */
-    .cut-picker-wrap{
-        max-width:760px;
-        margin:50px auto 0 auto;
-        background:linear-gradient(180deg, var(--charcoal-2), var(--charcoal));
-        border:1px solid rgba(212,175,55,0.25);
-        border-radius:14px;
-        padding:36px 32px;
-    }
-    .cut-picker-head{ text-align:center; margin-bottom:22px; }
-    .cut-picker-head h3{ font-size:1.5rem; margin:0 0 6px 0; }
-    .st-key-cut_picker_radio .stRadio > div{
-        display:flex;
-        gap:12px;
-        flex-wrap:wrap;
-        justify-content:center;
-    }
-    .st-key-cut_picker_radio label{
-        background:var(--charcoal-3);
-        border:1px solid rgba(212,175,55,0.3);
-        border-radius:30px;
-        padding:10px 22px !important;
-        margin:0 !important;
-    }
-    .cut-result{
-        margin-top:26px;
-        text-align:center;
-        padding:22px;
-        border-top:1px solid rgba(212,175,55,0.2);
-    }
-    .cut-result-price{
-        font-family:'Playfair Display', serif;
-        font-size:2.4rem;
-        font-weight:700;
-        color:#F7F3E7;
-    }
-    .cut-result-meta{ margin:10px 0 16px 0; }
-
-    /* ---------- VISUAL POLISH ---------- */
-    /* Subtle film-grain texture over the whole page - a tiny tiled SVG
-       noise pattern at very low opacity with mix-blend-mode so text stays
-       perfectly readable. Pure CSS, no image download (it's an inline SVG
-       data URI), so this costs nothing extra to load or render. */
-    [data-testid="stAppViewContainer"]::before{
-        content:"";
-        position:fixed;
-        inset:0;
-        z-index:9999;
-        pointer-events:none;
-        opacity:0.035;
-        mix-blend-mode:overlay;
-        background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-    }
-
-    /* Thin gold scrollbar instead of the default browser one. */
-    ::-webkit-scrollbar{ width:10px; height:10px; }
-    ::-webkit-scrollbar-track{ background:var(--black); }
-    ::-webkit-scrollbar-thumb{
-        background:linear-gradient(180deg, var(--gold-light), var(--gold));
-        border-radius:10px;
-        border:2px solid var(--black);
-    }
-    html{ scrollbar-color:var(--gold) var(--black); scrollbar-width:thin; }
-
-    /* Ornamental gold flourish in the middle of every section divider
-       site-wide, instead of a plain line - a single shared rule, so every
-       page that already uses .divider picks this up automatically. */
-    .divider{ position:relative; overflow:visible; }
-    .divider::after{
-        content:"◆";
-        position:absolute;
-        top:50%; left:50%;
-        transform:translate(-50%, -50%);
-        background:var(--black);
-        color:var(--gold);
-        font-size:0.7rem;
-        padding:0 10px;
-    }
-
-    /* Gold-foil hover glow + gentle 3D tilt, added to every card style
-       already on the site (price cards, style showcase, feature pillars,
-       service picker) - just enhancing existing :hover rules, no new
-       markup or elements needed. */
-    .price-card:hover, .service-card:hover, .pillar:hover{
-        transform:perspective(800px) rotateX(1.5deg) translateY(-6px);
-        box-shadow:0 22px 45px rgba(0,0,0,0.45), 0 0 24px rgba(212,175,55,0.18);
-    }
-    .style-card:hover{
-        transform:perspective(800px) rotateX(1.5deg) scale(1.02);
-        box-shadow:0 18px 40px rgba(212,175,55,0.22);
-    }
-    .service-card{ transition:transform 0.25s ease, box-shadow 0.25s ease, border-color 0.2s ease; }
-
-    /* Generic scroll-reveal: any element with class="reveal" starts faded
-       down and rises into place the first time it scrolls into view (see
-       the shared inject_scroll_reveal() JS below). Same mechanism already
-       used for the "What You Get" step cards, just made reusable. */
-    .reveal{
-        opacity:0;
-        transform:translateY(28px);
-        transition:opacity 0.6s ease, transform 0.6s ease;
-    }
-    .reveal.visible{ opacity:1; transform:translateY(0); }
-    </style>
-    """.replace("__IMG_HERO__", IMG_HERO)
-)
-
-# ----------------------------------------------------------------------------
-# INTRO / SPLASH SCREEN
-# ----------------------------------------------------------------------------
-# Shown once per browser session (not on every rerun/click) — briefly
-# flashes the wordmark + tagline, then fades away on its own via CSS so the
-# rest of the site can render underneath it the whole time.
-if "splash_shown" not in st.session_state:
-    st.session_state.splash_shown = True
-    raw_html(
-        """
-        <div class="splash-screen">
-            <div class="splash-title">FADED<span>FOR</span>LESS</div>
-            <div class="splash-tagline">Cuts without the crazy price.</div>
-        </div>
-        """
-    )
-
-# ----------------------------------------------------------------------------
-# NAVBAR
-# ----------------------------------------------------------------------------
-# IMPORTANT: navigation used to be plain <a href="?page=..."> links. Clicking
-# one made the browser do a real full-page navigation/reload, which throws
-# away the in-memory Streamlit session (that's what was logging people out on
-# every click). A second attempt routed clicks through onclick="" JavaScript —
-# but Streamlit's HTML sanitizer strips onclick attributes and javascript:
-# links from st.markdown content for security, so those clicks silently did
-# nothing. The reliable fix: the nav is built from *real* Streamlit buttons
-# (st.button), just styled with CSS to look like the original pill nav links.
-# Real widgets always trigger a proper in-session rerun — no reload, no
-# stripped attributes, no cross-frame hacks.
-def go_to(page_name):
-    st.query_params["page"] = page_name
-    st.session_state.mobile_menu_open = False
-
-
-def go_to_service(page_name, service_key):
-    """Used by the clickable pricing cards — jumps to Book Now and
-    pre-selects the exact service that was pressed."""
-    st.session_state.preselect_service = service_key
-    st.query_params["page"] = page_name
-    st.session_state.mobile_menu_open = False
-
-
-def set_booking_service(service_key):
-    """Used by the visual service cards on the Book Now page itself."""
-    st.session_state.booking_service_choice = service_key
-
-
-def toggle_mobile_menu():
-    st.session_state.mobile_menu_open = not st.session_state.mobile_menu_open
-
-
-if "mobile_menu_open" not in st.session_state:
-    st.session_state.mobile_menu_open = False
-
-with st.container(key="site_navbar"):
-    # Top row: logo, a "☰ Menu" toggle (only ever visible on phone-width
-    # screens — plain CSS hides it on desktop), and the account badge.
-    with st.container(key="nav_top_row"):
-        top_cols = st.columns(
-            [1.6, 0.5, 1.3 if st.session_state.user else 0.001],
-            vertical_alignment="center",
-        )
-
-        with top_cols[0]:
-            raw_html(logo_html(42))
-
-        with top_cols[1]:
-            with st.container(key="mobile_menu_toggle_wrap"):
-                st.button(
-                    "✕ Close" if st.session_state.mobile_menu_open else "☰ Menu",
-                    key="mobile_menu_toggle",
-                    on_click=toggle_mobile_menu,
-                    use_container_width=True,
-                )
-
-        if st.session_state.user:
-            with top_cols[2]:
-                first_name = st.session_state.user["name"].split(" ")[0]
-                raw_html(f'<div class="nav-account">Hi, {first_name}</div>')
-
-    # Page links. On desktop these render inline right below the row above
-    # (CSS makes the two rows look seamless, like one navbar). On phone-width
-    # screens they're hidden entirely unless the "☰ Menu" toggle above was
-    # pressed, in which case they stack into a vertical dropdown.
-    n_pages = len(VALID_PAGES)
-    links_key = "nav_links_open" if st.session_state.mobile_menu_open else "nav_links_closed"
-    # Shortened labels for tabs whose full page name is too long to fit
-    # comfortably in the nav pill/button on smaller screens.
-    NAV_LABELS = {
-        "Your Appointments": "Appts",
-        "Customer Punches": "Punches",
-        "Customers": "Clients",
-    }
-    with st.container(key=links_key):
-        link_cols = st.columns([1] * n_pages, vertical_alignment="center")
-        for i, page_name in enumerate(VALID_PAGES):
-            with link_cols[i]:
-                is_active = current_page == page_name
-                st.button(
-                    NAV_LABELS.get(page_name, page_name),
-                    key=f"navbtn_{page_name}",
-                    on_click=go_to,
-                    args=(page_name,),
-                    type="primary" if is_active else "secondary",
-                    use_container_width=True,
-                )
-
-# ----------------------------------------------------------------------------
-# FLOATING "BOOK A CUT" BUTTON
-# ----------------------------------------------------------------------------
-# Small gold pill fixed near the bottom of the screen, visible while
-# scrolling on any device (styled small/sticky for phone in the CSS above).
-# Hidden on the Book Now page itself, since it's redundant there.
-if current_page != "Book Now":
-    with st.container(key="floating_book_cta"):
-        st.button("Book a Cut", key="floating_book_cta_btn", type="primary", on_click=go_to, args=("Book Now",))
-
-# ----------------------------------------------------------------------------
-# HOME PAGE
-# ----------------------------------------------------------------------------
-def render_home():
-    raw_html(
-        f"""
-        <div class="hero">
-            <div class="hero-bg"></div>
-            <div class="hero-content">
-                <div class="eyebrow">Modern Barbering</div>
-                <h1 class="hero-title">FADED<span class="gold-grad">FOR</span><br class="title-break">LESS</h1>
-                <div class="hero-tagline">Premium cuts. Fair prices. No unnecessary markup.</div>
-                <p class="hero-desc">
-                    The goal is simple - quality barbering at a price that actually makes sense.
-                    Every client gets a clean, precise cut and a professional experience,
-                    without paying for the markup that comes with it.
-                </p>
-            </div>
-        </div>
-        """
-    )
-    with st.container(key="hero_cta"):
-        c1, c2, _sp = st.columns([1, 1, 3])
-        with c1:
-            st.button("Book Now", key="hero_book_now", type="primary", on_click=go_to, args=("Book Now",))
-        with c2:
-            st.button("View Pricing", key="hero_view_pricing", on_click=go_to, args=("Pricing",))
-
-    style_cards = "".join(
-        f"""
-        <div class="craft-item">
-            <input type="checkbox" id="lb-craft-{i}" class="lb-toggle" />
-            <label for="lb-craft-{i}" class="style-card reveal">
-                <img src="{s['img']}" />
-                <div class="style-label">
-                    <span class="tag">{s['tag']}</span>
-                    <span class="name">{s['name']}</span>
-                </div>
-            </label>
-            <label for="lb-craft-{i}" class="lb-overlay">
-                <span class="lb-close">&times;</span>
-                <img src="{s['img']}" />
-            </label>
-        </div>
-        """
-        for i, s in enumerate(STYLE_SHOWCASE)
-    )
-    raw_html(
-        f"""
-        <div class="section section-tight">
-            <div class="section-head">
-                <div class="eyebrow">The Craft</div>
-                <h2 class="section-title">Precision, every single time</h2>
-                <div class="divider"></div>
-                <p class="section-sub">Six cuts, one standard. See the difference between a mid fade, a low fade, a low taper, a sharp lineup, a clean beard, and an undercut - then book the one you want.</p>
-            </div>
-            <div class="style-grid">
-                {style_cards}
-            </div>
-        </div>
-        """
-    )
-
-    # ---------- ABOUT ME (merged in from the old standalone "About Me" tab) ----------
-    raw_html(
-        f"""
-        <div class="section">
-            <div class="section-head">
-                <div class="eyebrow">About Me</div>
-                <h2 class="section-title">Quality work, honest pricing</h2>
-                <div class="divider"></div>
-            </div>
-            <div class="about-wrap">
-                <div class="about-img-frame">
-                    <img src="{IMG_ABOUT}" />
-                </div>
-                <div>
-                    <div class="about-quote">
-                        "I'm 17 years old with 4 years of hands-on experience behind the chair,
-                        and I'm still sharpening my craft every single day. I believe getting a
-                        clean haircut shouldn't have to be expensive, which is why I keep my
-                        prices affordable while putting real effort into every cut."
-                    </div>
-                    <p>
-                        Every client walks in for a fresh cut and walks out with a full, professional
-                        experience, with sharp lines, clean fades, and genuine attention to detail. No
-                        rushed appointments, no inflated prices for a basic service.
-                    </p>
-                    <p>
-                        Don't let my age fool you. I've been cutting hair for 4 years and I'm
-                        always working to get better. If you're not sure yet, check out
-                        <a href="{INSTAGRAM_URL}" target="_blank" class="gold">@fadedforless on Instagram</a>
-                        and see the work for yourself.
-                    </p>
-                    <div class="pillars">
-                        <div class="pillar reveal"><b>17, Growing Fast</b><br/>4 years of real experience so far</div>
-                        <div class="pillar reveal"><b>Affordable</b><br/>Pricing that respects your wallet</div>
-                        <div class="pillar reveal"><b>Precise</b><br/>Clean lines and sharp fades</div>
-                        <div class="pillar reveal"><b>Premium Feel</b><br/>A pro experience, fair price</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-        """
-    )
-
-    raw_html(
-        f"""
-        <div class="section section-tight" style="padding-top:0;">
-            <div class="insta-panel">
-                <div class="insta-icon">📷</div>
-                <div class="insta-handle">@fadedforless</div>
-                <p class="insta-sub">See the latest work, book your next cut, and follow along on Instagram.</p>
-                <a class="btn-insta" href="{INSTAGRAM_URL}" target="_blank">Follow on Instagram</a>
-            </div>
-        </div>
-        """
-    )
-
-# ----------------------------------------------------------------------------
-# PRICING PAGE
-# ----------------------------------------------------------------------------
-def render_pricing():
-    raw_html(
-        """
-        <div class="section" style="padding-bottom:20px;">
-            <div class="section-head">
-                <div class="eyebrow">Pricing</div>
-                <h2 class="section-title">Simple, honest pricing</h2>
-                <div class="divider"></div>
-                <p class="section-sub">Two straightforward options. No hidden add-ons, no inflated markup. Tap a service to book it.</p>
-            </div>
-        </div>
-        """
-    )
-
-    with st.container(key="pricing_grid"):
-        outer_l, outer_mid, outer_r = st.columns([1, 5.4, 1])
-        with outer_mid:
-            col_10, col_15 = st.columns([1, 1.12])
-
-            with col_10:
-                raw_html(
-                    f"""
-                    <div class="price-card reveal">
-                        <div class="price-card-img" style="background-image:url('{IMG_PRICE_10}');"></div>
-                        <div class="price-card-body">
-                            <div class="price-name">Fade or Trim</div>
-                            <div class="price-amount">$10</div>
-                            <div class="price-meta">
-                                <span class="chip">30 min</span>
-                                <span class="chip">Fade OR Trim</span>
-                            </div>
-                            <p class="price-desc">
-                                Choose either a clean fade or a trim. Perfect for keeping your haircut
-                                fresh without spending a lot.
-                            </p>
-                            <div class="price-line"><span class="gold-tag">One service - fade or trim, not both</span></div>
-                        </div>
-                    </div>
-                    """
-                )
-                with st.container(key="price_link_10"):
-                    st.button(
-                        "Book Fade or Trim - $10 →",
-                        key="pricing_book_10",
-                        type="primary",
-                        use_container_width=True,
-                        on_click=go_to_service,
-                        args=("Book Now", "Fade or Trim - $10 (30 min)"),
-                    )
-
-            with col_15:
-                raw_html(
-                    f"""
-                    <div class="price-card featured reveal">
-                        <div class="badge">Most Popular</div>
-                        <div class="price-card-img" style="background-image:url('{IMG_PRICE_15}');"></div>
-                        <div class="price-card-body">
-                            <div class="price-name">Full Haircut</div>
-                            <div class="price-amount">$15</div>
-                            <div class="price-meta">
-                                <span class="chip">1 hour</span>
-                                <span class="chip">Fade + Trim</span>
-                            </div>
-                            <p class="price-desc">
-                                A complete haircut including a clean fade plus a trim for a full,
-                                refreshed look.
-                            </p>
-                            <div class="price-line"><span class="gold-tag">The full service - fade and trim together</span></div>
-                        </div>
-                    </div>
-                    """
-                )
-                with st.container(key="price_link_15"):
-                    st.button(
-                        "Book Full Haircut - $15 →",
-                        key="pricing_book_15",
-                        type="primary",
-                        use_container_width=True,
-                        on_click=go_to_service,
-                        args=("Book Now", "Full Haircut - $15 (1 hour)"),
-                    )
-
-    st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
-
-    # ---------- CHOOSE YOUR CUT (interactive, sits under the two cards above) ----------
-    raw_html(
-        """
-        <div class="cut-picker-wrap">
-            <div class="cut-picker-head">
-                <div class="eyebrow" style="justify-content:center;">Not Sure Yet?</div>
-                <h3>Choose Your Cut</h3>
-                <p class="section-sub" style="margin:0 auto;">Pick what you want done and see the price, time, and what's included.</p>
-            </div>
-        </div>
-        """
-    )
-
-    CUT_OPTIONS = {
-        "Fade": {
-            "service_key": "Fade or Trim - $10 (30 min)",
-            "price": "$10",
-            "time": "30 min",
-            "includes": ["Clean, blended fade"],
-        },
-        "Trim": {
-            "service_key": "Fade or Trim - $10 (30 min)",
-            "price": "$10",
-            "time": "30 min",
-            "includes": ["Neat, tidy trim"],
-        },
-        "Full Haircut": {
-            "service_key": "Full Haircut - $15 (1 hour)",
-            "price": "$15",
-            "time": "1 hour",
-            "includes": ["Fade", "Trim", "Cleanup", "Finished look"],
-        },
-    }
-
-    outer_l2, outer_mid2, outer_r2 = st.columns([1, 5.4, 1])
-    with outer_mid2:
-        with st.container(key="cut_picker_radio"):
-            choice = st.radio(
-                "Choose your cut",
-                list(CUT_OPTIONS.keys()),
-                key="cut_picker_choice",
-                horizontal=True,
-                label_visibility="collapsed",
-            )
-        picked = CUT_OPTIONS[choice]
-        chips = "".join(f'<span class="chip">{item}</span>' for item in picked["includes"])
-        raw_html(
-            f"""
-            <div class="cut-result">
-                <div class="cut-result-price">{picked['price']}</div>
-                <div class="cut-result-meta"><span class="chip">{picked['time']}</span></div>
-                <div class="price-meta" style="justify-content:center;">{chips}</div>
-            </div>
-            """
-        )
-        st.button(
-            f"Book {choice} - {picked['price']} →",
-            key="cut_picker_book_btn",
-            type="primary",
-            use_container_width=True,
-            on_click=go_to_service,
-            args=("Book Now", picked["service_key"]),
-        )
-
-    st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
+import studio
+
+st.html("<style>" + studio.theme + "</style>")
+
+def logout_studio():
+    st.session_state.clear()
+    st.query_params["page"] = "Log In"
+    st.rerun()
+
+def refresh_schedule():
+    public_times.clear()
+    _get_all_appointments_cached.clear()
+    _get_booked_slots_cached.clear()
+    _get_appointments_cached.clear()
+    _get_unchecked_appointments_cached.clear()
+
+@st.cache_data(ttl=12, show_spinner=False)
+def public_times(day, minute):
+    return shop.board(get_conn())
+
+def handle_action(event):
+    global current_page
+    action = event.get("type")
+    if action == "navigate" and event.get("page") in VALID_PAGES:
+        current_page = event["page"]
+        st.query_params["page"] = current_page
+        st.session_state.pop("moving", None)
+        return
+    if action == "logout" and st.session_state.user:
+        logout_studio()
+        return
+    if current_page != "Book Now":
+        return
+    if action == "refresh":
+        refresh_schedule()
+        return
+    if not IS_CUSTOMER:
+        return
+    uid = st.session_state.user["id"]
+    if action == "back":
+        st.session_state.pop("moving", None)
+        return
+    ident = event.get("id")
+    with shop.WRITE_LOCK:
+        if action in ("cancel", "move", "save"):
+            if type(ident) is not int:
+                return
+            row = get_conn().execute(
+                "SELECT price,appt_date,appt_time FROM appointments WHERE id=? AND user_id=? "
+                "AND status='Confirmed' AND loyalty_checked=0", (ident,uid)
+            ).fetchone()
+            if not row:
+                refresh_schedule()
+                return "This appointment has changed. Check your schedule."
+            if action == "cancel":
+                cancel_appointment(ident, uid)
+                st.session_state.pop("moving", None)
+                refresh_schedule()
+                return "Appointment cancelled."
+            if action == "move":
+                st.session_state.moving = ident
+                return
+        if action not in ("save", "book"):
+            return
+        idx, slot = event.get("service"), event.get("slot")
+        if (type(idx) is not int or idx not in (0,1) or type(slot) is not int
+                or slot not in range(48) or not isinstance(event.get("date"), str)):
+            return "Pick a service and an available time."
+        try:
+            day = date.fromisoformat(event["date"])
+        except ValueError:
+            return "Choose a valid date."
+        key = list(SERVICES)[idx]
+        label = shop.TIMES[slot]
+        if action == "save":
+            if st.session_state.get("moving") != ident or SERVICES[key]["price"] != row[0]:
+                return "Select the appointment again."
+            ok, message = reschedule_appointment(ident, uid, day, label)
+        else:
+            notes = event.get("notes", "")
+            if not isinstance(notes, str) or len(notes) > 1000:
+                return "Keep your note under 1,000 characters."
+            credit, rewards = get_conn().execute(
+                "SELECT credit_cents, loyalty_free_earned FROM users WHERE id=?", (uid,)
+            ).fetchone()
+            free = (rewards or 0) > 0
+            cost = SERVICE_PRICE_CENTS[key]
+            apply = min(cost, max(0,credit or 0)) if event.get("credit") is True and not free else 0
+            if event.get("total") != (0 if free else cost - apply):
+                return "Your rewards changed. Review your new total before booking."
+            ok, message = create_appointment(uid, key, day, label, notes, apply, free)
+        refresh_schedule()
+        if ok:
+            st.session_state.pop("moving", None)
+        return message
+
+def booking_data():
+    data = dict(history=[], pending=None, moving=False, credit=0, free=False)
+    if IS_ADMIN:
+        return data
+    if IS_CUSTOMER:
+        uid = st.session_state.user["id"]
+        rows = get_conn().execute(
+            "SELECT id,service,price,appt_date,appt_time,notes,status,used_free_reward,"
+            "loyalty_checked,credit_applied_cents FROM appointments WHERE user_id=? "
+            "ORDER BY appt_date DESC,id DESC", (uid,)
+        ).fetchall()
+        for ident, service, price, day, label, notes, status, reward, done, discount in rows:
+            appt = dict(id=ident, service=int(price=="$15"), date=day, time=label,
+                        status=status, total=0 if reward else max(0,int(price[1:])*100-(discount or 0)))
+            if status == "Confirmed" and not done and not data["pending"]:
+                appt["calendar"] = base64.b64encode(build_ics_bytes(
+                    service+" - FADEDFORLESS",day,label,price,description=notes or ""
+                )).decode("ascii")
+                data["pending"] = appt
+                data["moving"] = st.session_state.get("moving") == ident
+            else:
+                data["history"].append(appt)
+        if data["pending"]:
+            if data["moving"]:
+                data.update(shop.board(get_conn(), data["pending"]["id"]))
+            return data
+        credit, free = get_conn().execute(
+            "SELECT credit_cents,loyalty_free_earned FROM users WHERE id=?", (uid,)
+        ).fetchone()
+        data.update(credit=credit or 0,free=bool(free))
+    now = datetime.now(shop.SHOP)
+    data.update(public_times(now.date(), now.hour*60+now.minute))
+    return data
+
+event = st.session_state.pop("_studio_action", None)
+message = handle_action(event) if event else None
+if current_page == "Book Now" and IS_ADMIN:
+    current_page = "Your Appointments"
+    st.query_params["page"] = current_page
+if event:
+    st.session_state["studio_revision"] = st.session_state.get("studio_revision",0) + 1
+screen = dict(revision=st.session_state.get("studio_revision",0), page=current_page, pages=VALID_PAGES, admin=IS_ADMIN, customer=IS_CUSTOMER,
+              message=message, instagram=INSTAGRAM_URL, logo=LOGO_IMG)
+if current_page in ("Home", "Pricing", "Book Now"):
+    screen.update(styles=STYLE_SHOWCASE)
+    if current_page == "Home":
+        screen.update(photo=load_image_b64("studio.jpg"), owner=IMG_ABOUT)
+    elif current_page == "Book Now":
+        screen.update(booking_data())
+studio.render(screen)
 
 
 def render_login():
@@ -3769,18 +2094,17 @@ def render_login():
         <div class="section" style="padding-bottom:20px;">
             <div class="booking-head">
                 <div class="eyebrow" style="justify-content:center;">Account</div>
-                <h2 class="section-title">Log In or Sign Up</h2>
+                <h2 class="section-title">Your account</h2>
                 <div class="divider" style="margin-left:auto; margin-right:auto;"></div>
                 <p class="section-sub" style="margin:14px auto 0 auto;">
-                    Create a free account to book - it keeps your appointment history in one place
-                    and makes rebooking quick.
+                    Sign in or create an account to confirm your time and manage visits.
                 </p>
             </div>
         </div>
         """
     )
 
-    left, mid, right = st.columns([1, 2.2, 1])
+    mid = st.container(key="inner_panel")
     with mid:
         with st.container(key="auth_tabs"):
             tab_login, tab_signup = st.tabs(["Log In", "Sign Up"])
@@ -3818,11 +2142,11 @@ def render_login():
 
             with tab_signup:
                 with st.form("signup_form"):
-                    name = st.text_input("Full Name")
-                    email = st.text_input("Email *", key="signup_email")
-                    phone = st.text_input("Phone Number *", placeholder="e.g. (555) 123-4567")
-                    password = st.text_input("Password", type="password", key="signup_password")
-                    confirm = st.text_input("Confirm Password", type="password")
+                    name = st.text_input("Full Name", autocomplete="name")
+                    email = st.text_input("Email *", key="signup_email", autocomplete="email")
+                    phone = st.text_input("Phone Number *", placeholder="e.g. (555) 123-4567", autocomplete="tel")
+                    password = st.text_input("Password", type="password", key="signup_password", autocomplete="new-password")
+                    confirm = st.text_input("Confirm Password", type="password", autocomplete="new-password")
                     referral_input = st.text_input(
                         "Referral Code (optional)",
                         placeholder="Got a code from a friend? You'll both get $10 after your first cut",
@@ -3863,417 +2187,6 @@ def render_login():
     st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
 
 
-# ----------------------------------------------------------------------------
-# BOOK NOW PAGE (account creation, login, appointment booking)
-# ----------------------------------------------------------------------------
-def render_book_now():
-    raw_html(
-        """
-        <div class="section" style="padding-bottom:20px;">
-            <div class="booking-head">
-                <div class="eyebrow" style="justify-content:center;">Book Now</div>
-                <h2 class="section-title">Reserve your appointment</h2>
-                <div class="divider" style="margin-left:auto; margin-right:auto;"></div>
-                <p class="section-sub" style="margin:14px auto 0 auto;">
-                    Create a free account to book - it keeps your appointment history in one place
-                    and makes rebooking quick.
-                </p>
-            </div>
-        </div>
-        """
-    )
-
-    left, mid, right = st.columns([1, 2.2, 1])
-
-    with mid:
-        if not st.session_state.user:
-            raw_html(
-                """
-                <div class="appt-card" style="flex-direction:column; align-items:center; text-align:center; gap:6px; padding:36px 24px;">
-                    <div class="appt-service">You'll need an account to book</div>
-                    <p style="margin:6px 0 4px 0; color:#847f72;">
-                        It's free and only takes a minute — it also keeps your appointment
-                        history in one place and makes rebooking quick.
-                    </p>
-                </div>
-                """
-            )
-            st.button(
-                "Log In / Sign Up →",
-                key="book_now_go_login",
-                type="primary",
-                use_container_width=True,
-                on_click=go_to,
-                args=("Log In",),
-            )
-
-        elif st.session_state.user.get("is_admin"):
-            user = st.session_state.user
-            st.markdown("### Welcome back, Freddie 👋")
-            st.markdown(
-                '<p style="color:#847f72;">Booking is for customer accounts. '
-                'Head to the <b>Your Appointments</b> tab to see everyone\'s bookings on a calendar.</p>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Log Out", key="logout_freddie"):
-                st.session_state.user = None
-                st.rerun()
-
-        else:
-            user = st.session_state.user
-            with st.container(key="customer_header"):
-                top_l, top_r = st.columns([3, 1])
-                with top_l:
-                    st.markdown(f"### Welcome back, {user['name']} 👋")
-                with top_r:
-                    if st.button("Log Out", key="logout_customer"):
-                        st.session_state.user = None
-                        st.rerun()
-
-            booking_success = st.session_state.pop("booking_success_info", None)
-            if booking_success:
-                render_booking_success_overlay(booking_success)
-
-            pending = get_pending_appointment(user["id"])
-            if pending:
-                _pid, p_service, p_price, p_date, p_time = pending
-                pretty_date = datetime.strptime(p_date, "%Y-%m-%d").strftime("%b %d, %Y")
-                if booking_success:
-                    title = "You're All Set!"
-                    sub = (
-                        f"{p_service} on {pretty_date} at {p_time} · {p_price} is booked. "
-                        "You can book your next haircut once this one's done. Need to change "
-                        "or cancel it? See it below."
-                    )
-                else:
-                    title = "You've already got one on the books"
-                    sub = (
-                        f"{p_service} on {pretty_date} at {p_time} · {p_price} hasn't happened yet. "
-                        "You can book your next haircut once this one's done — or cancel or "
-                        "reschedule it below first if your plans changed."
-                    )
-                raw_html(
-                    f"""
-                    <div class="appt-card" style="flex-direction:column; align-items:center; text-align:center; gap:6px; padding:36px 24px;">
-                        <div class="appt-service">{title}</div>
-                        <p style="margin:6px 0 4px 0; color:#847f72;">{sub}</p>
-                    </div>
-                    """
-                )
-                st.markdown("<div style='height:24px;'></div>", unsafe_allow_html=True)
-
-            if not pending:
-                # Not wrapped in st.form on purpose: the Time dropdown needs to
-                # refresh the moment the Date changes, so it only ever offers
-                # slots nobody else has already taken that day.
-                with st.container(key="booking_widget"):
-                    # An earned loyalty free-cut (see loyalty_free_earned)
-                    # makes THIS booking $0 outright, regardless of which
-                    # service is picked — shown up front on the service
-                    # cards and locked in below, ahead of the referral
-                    # credit option (a free cut already covers everything,
-                    # so there's nothing left for credit to apply to).
-                    free_reward_available = get_loyalty_state(user["id"])[1] > 0
-
-                    raw_html('<div class="booking-step-label"><span class="step-num">1</span>Choose Your Service</div>')
-                    if free_reward_available:
-                        raw_html(
-                            '<p style="color:#F1D98B; font-weight:600; margin:-4px 0 14px 0;">'
-                            '🎉 You have a free haircut earned — pick any service below and it\'s on the house.</p>'
-                        )
-
-                    # Visual service cards (image + price + duration) instead of
-                    # a plain dropdown. Reuses the Pricing page's already-cached
-                    # images, so this costs nothing extra to load.
-                    SERVICE_CARDS = [
-                        ("Fade or Trim - $10 (30 min)", IMG_PRICE_10, "$10", "30 min"),
-                        ("Full Haircut - $15 (1 hour)", IMG_PRICE_15, "$15", "1 hour"),
-                    ]
-                    preselected = st.session_state.pop("preselect_service", None)
-                    if "booking_service_choice" not in st.session_state or preselected:
-                        st.session_state.booking_service_choice = preselected or SERVICE_CARDS[0][0]
-                    service_key = st.session_state.booking_service_choice
-
-                    card_cols = st.columns(2)
-                    for (skey, simg, sprice, sdur), scol in zip(SERVICE_CARDS, card_cols):
-                        selected = skey == service_key
-                        price_display = (
-                            f'<span style="text-decoration:line-through; color:#847f72; font-size:0.85em;">{sprice}</span> '
-                            '<span class="free-badge">FREE!</span>'
-                            if free_reward_available
-                            else sprice
-                        )
-                        with scol:
-                            raw_html(
-                                f"""
-                                <div class="service-card{' selected' if selected else ''}">
-                                    <div class="service-card-img" style="background-image:url('{simg}');"></div>
-                                    <div class="service-card-body">
-                                        {'<div class="service-card-check">✓</div>' if selected else ''}
-                                        <div class="service-card-name">{SERVICES[skey]['label']}</div>
-                                        <div class="service-card-price">{price_display}</div>
-                                        <span class="chip">{sdur}</span>
-                                    </div>
-                                </div>
-                                """
-                            )
-                            st.button(
-                                "Selected ✓" if selected else "Choose This",
-                                key=f"pick_{skey}",
-                                type="primary" if selected else "secondary",
-                                use_container_width=True,
-                                on_click=set_booking_service,
-                                args=(skey,),
-                            )
-
-                    raw_html('<div class="booking-step-label"><span class="step-num">2</span>Pick a Date &amp; Time</div>')
-                    col_a, col_b = st.columns(2)
-                    with col_a:
-                        appt_date = st.date_input(
-                            "Date",
-                            min_value=date.today(),
-                            max_value=date.today() + timedelta(days=60),
-                            value=date.today(),
-                            key="booking_date",
-                        )
-                    with col_b:
-                        booked_times = get_booked_times(appt_date.isoformat())
-                        day_slots = time_slots_for_date(appt_date)
-                        available_times = [t for t in day_slots if t not in booked_times]
-                        if not day_slots:
-                            appt_time = None
-                            st.selectbox(
-                                "Time",
-                                ["Closed that day - pick another date"],
-                                disabled=True,
-                                key="booking_time_closed",
-                            )
-                        elif available_times:
-                            appt_time = st.selectbox("Time", available_times, key="booking_time")
-                        else:
-                            appt_time = None
-                            st.selectbox(
-                                "Time",
-                                ["Fully booked - pick another day"],
-                                disabled=True,
-                                key="booking_time_full",
-                            )
-
-                    raw_html('<div class="booking-step-label"><span class="step-num">3</span>Anything We Should Know?</div>')
-                    notes = st.text_area("Notes (optional)", placeholder="Anything the barber should know", key="booking_notes", label_visibility="collapsed")
-
-                    credit_cents = get_credit_cents(user["id"]) if user["id"] else 0
-                    credit_to_apply = 0
-                    if credit_cents > 0 and service_key and not free_reward_available:
-                        service_price_cents = SERVICE_PRICE_CENTS[service_key]
-                        max_applicable = min(credit_cents, service_price_cents)
-                        apply_credit = st.checkbox(
-                            f"Apply my {format_cents(credit_cents)} referral credit to this booking",
-                            key="apply_credit_checkbox",
-                            value=True,
-                        )
-                        if apply_credit:
-                            credit_to_apply = max_applicable
-
-                    if appt_time is not None:
-                        pretty_selected_date = appt_date.strftime("%a, %b %d, %Y")
-                        if free_reward_available:
-                            price_line = (
-                                f"<span style='text-decoration:line-through; color:#847f72; margin-right:6px;'>{SERVICES[service_key]['price']}</span>"
-                                '<span class="free-badge">FREE!</span>'
-                            )
-                        else:
-                            final_price_cents = max(0, SERVICE_PRICE_CENTS[service_key] - credit_to_apply)
-                            price_line = (
-                                f"<span style='text-decoration:line-through; color:#847f72; margin-right:6px;'>{SERVICES[service_key]['price']}</span>{format_cents(final_price_cents)}"
-                                if credit_to_apply
-                                else SERVICES[service_key]['price']
-                            )
-                        raw_html(
-                            f"""
-                            <div class="booking-summary">
-                                <div class="booking-summary-label">You're About To Book</div>
-                                <div class="booking-summary-line">{SERVICES[service_key]['label']} · {price_line} — {pretty_selected_date} at {appt_time}</div>
-                            </div>
-                            """
-                        )
-
-                    if st.button("Confirm Appointment", key="booking_confirm_btn", type="primary", use_container_width=True):
-                        if appt_time is None:
-                            st.error("That day is fully booked - please choose another date.")
-                        else:
-                            with st.spinner("Booking your appointment..."):
-                                ok, msg = create_appointment(
-                                    user["id"], service_key, appt_date, appt_time, notes or "",
-                                    credit_cents_to_apply=credit_to_apply,
-                                    use_free_reward=free_reward_available,
-                                )
-                            if ok:
-                                # Stashed instead of an immediate st.success() +
-                                # st.rerun(): that combo used to show the toast
-                                # for a single frame before the rerun wiped it,
-                                # then land the customer on the "you already
-                                # have an appointment" guard card with zero
-                                # acknowledgment that THIS booking was the one
-                                # that just went through. Stashing it lets the
-                                # next run show a proper full-screen checkmark
-                                # first (render_booking_success_overlay) and
-                                # word that guard card as a confirmation instead
-                                # of a block.
-                                st.session_state.booking_success_info = {
-                                    "service": SERVICES[service_key]["label"],
-                                    "date": appt_date.strftime("%a, %b %d, %Y"),
-                                    "time": appt_time,
-                                }
-                                st.rerun()
-                            else:
-                                st.error(msg)
-
-            appts = get_appointments(user["id"])
-            if not appts:
-                raw_html('<div class="appt-group-label">Your Appointments</div>')
-                st.markdown(
-                    '<p style="color:#847f72;">No appointments yet - book your first one above.</p>',
-                    unsafe_allow_html=True,
-                )
-            else:
-                if "editing_appt_id" not in st.session_state:
-                    st.session_state.editing_appt_id = None
-
-                def render_appt_row(appt):
-                    appt_id, service, price, appt_date_str, appt_time_str, appt_notes, status, used_free_reward = appt
-                    pretty_date = datetime.strptime(appt_date_str, "%Y-%m-%d").strftime("%b %d, %Y")
-                    price_html = format_price_or_free(price, used_free_reward)
-                    raw_html(
-                        f"""
-                        <div class="appt-card">
-                            <div>
-                                <div class="appt-service">{service} · {price_html}</div>
-                                <div class="appt-meta"><span class="gold-tag">{pretty_date} at {appt_time_str}</span></div>
-                            </div>
-                            <div class="status-pill status-{status}">{status}</div>
-                        </div>
-                        """
-                    )
-                    if status == "Confirmed":
-                        with st.container(key=f"appt_actions_{appt_id}"):
-                            btn_a, btn_b, btn_c = st.columns(3)
-                            with btn_a:
-                                if st.button("Change Time", key=f"change_{appt_id}"):
-                                    st.session_state.editing_appt_id = (
-                                        None if st.session_state.editing_appt_id == appt_id else appt_id
-                                    )
-                                    st.rerun()
-                            with btn_b:
-                                if st.button("Cancel", key=f"cancel_{appt_id}"):
-                                    with st.spinner("Cancelling..."):
-                                        cancel_appointment(appt_id, user["id"])
-                                    st.rerun()
-                            with btn_c:
-                                st.download_button(
-                                    "📅 Add to Calendar",
-                                    data=build_ics_bytes(
-                                        f"{service} - FADEDFORLESS",
-                                        appt_date_str,
-                                        appt_time_str,
-                                        price,
-                                        description=f"Appointment notes: {appt_notes}" if appt_notes else "",
-                                    ),
-                                    file_name=f"fadedforless-{appt_date_str}-{appt_time_str.replace(':', '').replace(' ', '')}.ics",
-                                    mime="text/calendar",
-                                    key=f"ics_{appt_id}",
-                                    use_container_width=True,
-                                )
-
-                        if st.session_state.editing_appt_id == appt_id:
-                            # Not st.form — the time list has to refresh live
-                            # as soon as a new date is picked, so it only ever
-                            # shows slots that are actually still open.
-                            with st.container(key=f"reschedule_widget_{appt_id}"):
-                                st.markdown(f"**Reschedule - {service}**")
-                                rc_a, rc_b = st.columns(2)
-                                with rc_a:
-                                    new_date = st.date_input(
-                                        "New date",
-                                        min_value=date.today(),
-                                        max_value=date.today() + timedelta(days=60),
-                                        value=datetime.strptime(appt_date_str, "%Y-%m-%d").date(),
-                                        key=f"reschedule_date_{appt_id}",
-                                    )
-                                with rc_b:
-                                    booked_times = get_booked_times(new_date.isoformat(), exclude_appt_id=appt_id)
-                                    available_times = [t for t in time_slots_for_date(new_date) if t not in booked_times]
-                                    if new_date.isoformat() == appt_date_str and appt_time_str not in available_times:
-                                        available_times = [appt_time_str] + available_times
-                                    if available_times:
-                                        current_idx = (
-                                            available_times.index(appt_time_str)
-                                            if appt_time_str in available_times
-                                            else 0
-                                        )
-                                        new_time = st.selectbox(
-                                            "New time",
-                                            available_times,
-                                            index=current_idx,
-                                            key=f"reschedule_time_{appt_id}",
-                                        )
-                                    else:
-                                        new_time = None
-                                        st.selectbox(
-                                            "New time",
-                                            ["Fully booked - pick another day"],
-                                            disabled=True,
-                                            key=f"reschedule_time_full_{appt_id}",
-                                        )
-                                save_col, cancel_col = st.columns(2)
-                                with save_col:
-                                    save_clicked = st.button("Save New Time", key=f"reschedule_save_{appt_id}")
-                                with cancel_col:
-                                    cancel_clicked = st.button("Nevermind", key=f"reschedule_cancel_{appt_id}")
-                                if save_clicked:
-                                    if new_time is None:
-                                        st.error("That day is fully booked - please choose another date.")
-                                    else:
-                                        with st.spinner("Saving new time..."):
-                                            ok, msg = reschedule_appointment(appt_id, user["id"], new_date, new_time)
-                                        if ok:
-                                            st.session_state.editing_appt_id = None
-                                            st.success("Appointment updated.")
-                                            st.rerun()
-                                        else:
-                                            st.error(msg)
-                                if cancel_clicked:
-                                    st.session_state.editing_appt_id = None
-                                    st.rerun()
-
-                # Split into Upcoming (confirmed, today or later) vs Past/Cancelled
-                # so the list reads cleanly instead of one long undifferentiated
-                # stack - purely a client-side split of data already fetched,
-                # so it costs nothing extra.
-                today_iso = date.today().isoformat()
-                upcoming = [a for a in appts if a[3] >= today_iso and a[6] == "Confirmed"]
-                past = [a for a in appts if not (a[3] >= today_iso and a[6] == "Confirmed")]
-
-                raw_html('<div class="appt-group-label">Upcoming</div>')
-                if upcoming:
-                    for appt in upcoming:
-                        render_appt_row(appt)
-                else:
-                    st.markdown(
-                        '<p style="color:#847f72;">No upcoming appointments - book one above.</p>',
-                        unsafe_allow_html=True,
-                    )
-
-                if past:
-                    raw_html('<div class="appt-group-label">Past &amp; Cancelled</div>')
-                    for appt in past:
-                        render_appt_row(appt)
-
-    st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
-
-# ----------------------------------------------------------------------------
-# INSTAGRAM PAGE
-# ----------------------------------------------------------------------------
 def render_rewards():
     user = st.session_state.user
     if not user or user.get("is_admin"):
@@ -4292,7 +2205,7 @@ def render_rewards():
         """
     )
 
-    left, mid, right = st.columns([1, 2.2, 1])
+    mid = st.container(key="inner_panel")
     with mid:
         # ---------- LOYALTY PUNCH CARD ----------
         # Owner-controlled: punches only move when the owner checks off a
@@ -4312,7 +2225,7 @@ def render_rewards():
         else:
             plural = "s" if remaining != 1 else ""
             progress_html = (
-                f'<div style="color:#847f72; font-size:0.88rem;">{remaining} more cut{plural} '
+                f'<div style="color:#aaaab0; font-size:0.88rem;">{remaining} more cut{plural} '
                 "until your next free one.</div>"
             )
         raw_html(
@@ -4330,7 +2243,7 @@ def render_rewards():
         my_code = get_referral_code(user["id"]) or "—"
         credit_cents = get_credit_cents(user["id"])
         credit_hint = (
-            '<p style="color:#847f72; font-size:0.85rem; margin-top:10px;">Credit is applied '
+            '<p style="color:#aaaab0; font-size:0.85rem; margin-top:10px;">Credit is applied '
             "automatically as an option when you book - look for the checkbox on the Book Now page.</p>"
             if credit_cents else ""
         )
@@ -4353,29 +2266,6 @@ def render_rewards():
     st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
 
 
-def render_instagram():
-    raw_html(
-        f"""
-        <div class="section" style="text-align:center;">
-            <div class="section-head" style="text-align:center;">
-                <div class="eyebrow" style="justify-content:center;">Stay Connected</div>
-                <h2 class="section-title">Follow @fadedforless</h2>
-                <div class="divider" style="margin-left:auto; margin-right:auto;"></div>
-            </div>
-            <div class="insta-panel">
-                <div class="insta-icon">📷</div>
-                <div class="insta-handle">@fadedforless</div>
-                <p class="insta-sub">
-                    Fresh cuts, before-and-afters, and booking updates - all posted on Instagram.
-                    Follow along to see the latest work and stay up to date.
-                </p>
-                <a class="btn-insta" href="{INSTAGRAM_URL}" target="_blank">Follow on Instagram</a>
-            </div>
-        </div>
-        """
-    )
-
-# ----------------------------------------------------------------------------
 # YOUR APPOINTMENTS PAGE (admin/owner only — calendar of every booking)
 # ----------------------------------------------------------------------------
 def render_my_schedule():
@@ -4399,10 +2289,10 @@ def render_my_schedule():
         """
     )
 
-    left, mid, right = st.columns([1, 2.6, 1])
+    mid = st.container(key="inner_panel")
     with mid:
         all_appts = get_all_appointments()
-        active_appts = [a for a in all_appts if a[6] == "Confirmed"]
+        active_appts = sorted((a for a in all_appts if a[6] == "Confirmed"), key=lambda a:(a[3],shop.minutes(a[4])))
 
         today_iso = date.today().isoformat()
         upcoming_for_export = [a for a in active_appts if a[3] >= today_iso]
@@ -4458,7 +2348,7 @@ def render_my_schedule():
                     st.caption(f"{skipped} unchanged appointment(s) already in your calendar were skipped.")
             else:
                 st.markdown(
-                    '<p style="color:#847f72;">Your calendar is already up to date - no new or '
+                    '<p style="color:#aaaab0;">Your calendar is already up to date - no new or '
                     'changed appointments since your last download.</p>',
                     unsafe_allow_html=True,
                 )
@@ -4517,10 +2407,11 @@ def render_my_schedule():
                 cells_html += f'<div class="cal-cell{today_class}"><div class="cal-daynum">{day_num}</div>{count_html}</div>'
         raw_html(f'<div class="cal-grid">{dow_html}{cells_html}</div>')
 
-        st.markdown("#### Pick a day to see the schedule")
+        st.markdown("#### Daily schedule")
         picked_day = st.date_input(
             "Day",
-            value=today,
+            value=today if (year, month) == (today.year, today.month) else date(year, month, 1),
+            key=f"schedule_{year}_{month}",
             min_value=date(year, month, 1),
             max_value=date(year, month, cal_module.monthrange(year, month)[1]),
             label_visibility="collapsed",
@@ -4528,7 +2419,7 @@ def render_my_schedule():
         day_appts = by_date.get(picked_day.isoformat(), [])
         if not day_appts:
             st.markdown(
-                '<p style="color:#847f72;">No appointments booked for this day.</p>',
+                '<p style="color:#aaaab0;">No appointments booked for this day.</p>',
                 unsafe_allow_html=True,
             )
         else:
@@ -4549,11 +2440,11 @@ def render_my_schedule():
 
         st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
         st.markdown("#### All Upcoming Appointments")
-        raw_html('<p style="color:#E9E4D6; font-size:0.88rem; margin-top:-6px;">Change or cancel any customer\'s appointment right here.</p>')
+        raw_html('<p style="color:#eeeef0; font-size:0.88rem; margin-top:-6px;">Change or cancel any customer\'s appointment right here.</p>')
         upcoming = [a for a in active_appts if a[3] >= today.isoformat()]
         if not upcoming:
             st.markdown(
-                '<p style="color:#847f72;">Nothing upcoming.</p>',
+                '<p style="color:#aaaab0;">Nothing upcoming.</p>',
                 unsafe_allow_html=True,
             )
         else:
@@ -4588,6 +2479,9 @@ def render_my_schedule():
                             st.rerun()
                     with btn_b:
                         if st.button("Cancel", key=f"admin_cancel_{appt_id}"):
+                            st.session_state.cancel_owner = appt_id
+                        if st.session_state.get("cancel_owner")==appt_id and st.button("Confirm cancellation",key=f"confirm_cancel_{appt_id}"):
+                            st.session_state.pop("cancel_owner",None)
                             with st.spinner("Cancelling..."):
                                 admin_cancel_appointment(appt_id)
                             st.rerun()
@@ -4618,14 +2512,12 @@ def render_my_schedule():
                                     "New date",
                                     min_value=date.today(),
                                     max_value=date.today() + timedelta(days=60),
-                                    value=datetime.strptime(appt_date_str, "%Y-%m-%d").date(),
+                                    value=min(date.today()+timedelta(days=60), max(date.today(),date.fromisoformat(appt_date_str))),
                                     key=f"admin_reschedule_date_{appt_id}",
                                 )
                             with rc_b:
-                                booked_times = get_booked_times(new_date.isoformat(), exclude_appt_id=appt_id)
-                                available_times = [t for t in time_slots_for_date(new_date) if t not in booked_times]
-                                if new_date.isoformat() == appt_date_str and appt_time_str not in available_times:
-                                    available_times = [appt_time_str] + available_times
+                                slots = shop.openings(get_conn(), shop.duration(price), appt_id, single=new_date)
+                                available_times = [shop.TIMES[t] for t in slots.get(new_date.isoformat(), [])]
                                 if available_times:
                                     current_idx = (
                                         available_times.index(appt_time_str)
@@ -4697,7 +2589,7 @@ def render_admin_punches():
         """
     )
 
-    left, mid, right = st.columns([1, 2.2, 1])
+    mid = st.container(key="inner_panel")
     with mid:
         unchecked = get_unchecked_appointments()
         if not unchecked:
@@ -4705,7 +2597,7 @@ def render_admin_punches():
                 """
                 <div class="appt-card" style="flex-direction:column; align-items:center; text-align:center; gap:6px; padding:36px 24px;">
                     <div class="appt-service">You're all caught up! ✓</div>
-                    <p style="margin:6px 0 4px 0; color:#847f72;">No haircuts waiting to be checked off.</p>
+                    <p style="margin:6px 0 4px 0; color:#aaaab0;">No haircuts waiting to be checked off.</p>
                 </div>
                 """
             )
@@ -4767,7 +2659,7 @@ def render_customers():
         </div>
         """
     )
-    left2, mid2, right2 = st.columns([1, 2.6, 1])
+    mid2 = st.container(key="clients_panel")
     with mid2:
         render_cut_stats_widget(get_cut_revenue_stats())
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -4775,7 +2667,7 @@ def render_customers():
         customer_stats = get_customer_stats()
         if not customer_stats:
             st.markdown(
-                '<p style="color:#847f72;">No customers have signed up yet.</p>',
+                '<p style="color:#aaaab0;">No customers have signed up yet.</p>',
                 unsafe_allow_html=True,
             )
         else:
@@ -4784,7 +2676,7 @@ def render_customers():
             st.markdown("<div style='height:32px;'></div>", unsafe_allow_html=True)
             st.markdown("#### Customer Details")
             st.markdown(
-                '<p style="color:#847f72; margin-top:-6px;">Open a name to see their appointments '
+                '<p style="color:#aaaab0; margin-top:-6px;">Open a name to see their appointments '
                 'and what the Style AI told them about their hair.</p>',
                 unsafe_allow_html=True,
             )
@@ -4812,8 +2704,8 @@ def render_customers():
                             ' <span style="color:#e0745a;">(overdue)</span>' if overdue else ""
                         )
                         raw_html(
-                            f'<p style="color:#847f72; margin:-4px 0 12px 0;">'
-                            f'Usually books <strong style="color:#EDEAE2;">{freq_label}</strong> '
+                            f'<p style="color:#aaaab0; margin:-4px 0 12px 0;">'
+                            f'Usually books <strong style="color:#f4f4f4;">{freq_label}</strong> '
                             f'&middot; last booked {last_appt_date.strftime("%b %d, %Y")}'
                             f'{overdue_html}</p>'
                         )
@@ -4823,14 +2715,14 @@ def render_customers():
                         # only one booking so far, or their bookings so far
                         # were all cancel-and-immediately-rebook.
                         raw_html(
-                            f'<p style="color:#847f72; margin:-4px 0 12px 0;">'
-                            f'Frequency: <strong style="color:#EDEAE2;">Not enough data</strong> '
+                            f'<p style="color:#aaaab0; margin:-4px 0 12px 0;">'
+                            f'Frequency: <strong style="color:#f4f4f4;">Not enough data</strong> '
                             f'&middot; last booked {last_appt_date.strftime("%b %d, %Y")}</p>'
                         )
                     st.markdown("**Appointments**")
                     if not cust_appts:
                         st.markdown(
-                            '<p style="color:#847f72;">No appointments yet.</p>',
+                            '<p style="color:#aaaab0;">No appointments yet.</p>',
                             unsafe_allow_html=True,
                         )
                     else:
@@ -4853,7 +2745,7 @@ def render_customers():
                     st.markdown("**What the Style AI told them**")
                     if not cust_notes:
                         st.markdown(
-                            '<p style="color:#847f72;">Hasn\'t used the Style AI yet.</p>',
+                            '<p style="color:#aaaab0;">Hasn\'t used the Style AI yet.</p>',
                             unsafe_allow_html=True,
                         )
                     else:
@@ -4863,7 +2755,7 @@ def render_customers():
                                 f"""
                                 <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:6px;">
                                     <div class="appt-meta"><span class="gold-tag">{pretty_ts}</span></div>
-                                    <p style="margin:0; color:#EDEAE2;">{note}</p>
+                                    <p style="margin:0; color:#f4f4f4;">{note}</p>
                                 </div>
                                 """
                             )
@@ -4896,12 +2788,12 @@ def render_settings():
     if st.session_state.pop("avail_just_saved", False):
         st.success("Availability saved ✓")
 
-    left, mid, right = st.columns([1, 2.2, 1])
+    mid = st.container(key="inner_panel")
     with mid:
         if user.get("is_admin"):
             st.markdown("#### Database Status")
             st.markdown(
-                '<p style="color:#847f72; margin-top:-6px;">Confirms the app is actually '
+                '<p style="color:#aaaab0; margin-top:-6px;">Confirms the app is actually '
                 'saving to Turso — not just that the site loaded.</p>',
                 unsafe_allow_html=True,
             )
@@ -4919,7 +2811,7 @@ def render_settings():
             st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
             st.markdown("#### Availability")
             st.markdown(
-                '<p style="color:#847f72; margin-top:-6px;">Set the hours customers are allowed '
+                '<p style="color:#aaaab0; margin-top:-6px;">Set the hours customers are allowed '
                 'to book or reschedule into — pick different hours for each day, or mark a day '
                 'closed entirely.</p>',
                 unsafe_allow_html=True,
@@ -4976,8 +2868,8 @@ def render_settings():
             st.markdown("#### Email Notifications")
             if email_is_configured():
                 st.markdown(
-                    f'<p style="color:#847f72;">Sending as <strong style="color:#EDEAE2;">{GMAIL_ADDRESS}</strong> &middot; '
-                    f'Owner alerts go to <strong style="color:#EDEAE2;">{OWNER_EMAIL}</strong></p>',
+                    f'<p style="color:#aaaab0;">Sending as <strong style="color:#f4f4f4;">{GMAIL_ADDRESS}</strong> &middot; '
+                    f'Owner alerts go to <strong style="color:#f4f4f4;">{OWNER_EMAIL}</strong></p>',
                     unsafe_allow_html=True,
                 )
             else:
@@ -4986,7 +2878,7 @@ def render_settings():
                     unsafe_allow_html=True,
                 )
             st.markdown(
-                '<p style="color:#847f72;">Profile editing is for customer accounts only.</p>',
+                '<p style="color:#aaaab0;">Profile editing is for customer accounts only.</p>',
                 unsafe_allow_html=True,
             )
             return
@@ -5051,8 +2943,8 @@ def render_style_chat():
         if msg["role"] == "user":
             raw_html(
                 f"""
-                <div class="appt-card" style="background:rgba(212,175,55,0.08);">
-                    <p style="margin:0; color:#EDEAE2;">{msg['text']}</p>
+                <div class="appt-card" style="background:rgba(235,235,238,0.08);">
+                    <p style="margin:0; color:#f4f4f4;">{msg['text']}</p>
                 </div>
                 """
             )
@@ -5060,7 +2952,7 @@ def render_style_chat():
             raw_html(
                 f"""
                 <div class="appt-card" style="flex-direction:column; align-items:flex-start;">
-                    <p style="margin:0; color:#EDEAE2;">{msg['text']}</p>
+                    <p style="margin:0; color:#f4f4f4;">{msg['text']}</p>
                 </div>
                 """
             )
@@ -5129,7 +3021,7 @@ def render_style():
     )
 
     with st.container(key="style_photo_widget"):
-        left, mid, right = st.columns([1, 3.4, 1])
+        mid = st.container(key="inner_panel")
         with mid:
             if is_owner:
                 # Three separate st.camera_input widgets mounted on the page
@@ -5201,7 +3093,7 @@ def render_style():
                         f"""
                         <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:10px;">
                             <div class="appt-service">Cutting Plan</div>
-                            <p style="margin:0; color:#EDEAE2; font-size:1.08rem; line-height:1.65; white-space:pre-line;">{st.session_state.style_result_text}</p>
+                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65; white-space:pre-line;">{st.session_state.style_result_text}</p>
                         </div>
                         """
                     )
@@ -5229,7 +3121,7 @@ def render_style():
                         f"""
                         <div class="appt-card" style="flex-direction:column; align-items:flex-start; gap:10px;">
                             <div class="appt-service">Your Recommendation</div>
-                            <p style="margin:0; color:#EDEAE2; font-size:1.08rem; line-height:1.65;">{st.session_state.style_result_text}</p>
+                            <p style="margin:0; color:#f4f4f4; font-size:1.08rem; line-height:1.65;">{st.session_state.style_result_text}</p>
                         </div>
                         """
                     )
@@ -5242,13 +3134,7 @@ def render_style():
 # ----------------------------------------------------------------------------
 # ROUTER
 # ----------------------------------------------------------------------------
-if current_page == "Home":
-    render_home()
-elif current_page == "Pricing":
-    render_pricing()
-elif current_page == "Book Now":
-    render_book_now()
-elif current_page == "Log In":
+if current_page == "Log In":
     render_login()
 elif current_page == "Your Appointments":
     render_my_schedule()
@@ -5263,48 +3149,6 @@ elif current_page == "Style":
 elif current_page == "Rewards":
     render_rewards()
 
-# ----------------------------------------------------------------------------
-# GENERIC SCROLL-REVEAL (any element with class="reveal" on the current page)
-# ----------------------------------------------------------------------------
-# One small iframe that watches every .reveal element on whichever page just
-# rendered and fades/rises each one in as it's scrolled into view - same
-# IntersectionObserver technique already used for the "What You Get" step
-# cards, generalized so price cards, style-showcase cards, and feature
-# pillars get it too without duplicating this script per page. Height=0
-# iframe, no visible footprint, negligible cost.
-components.html(
-    """
-    <script>
-    (function() {
-        const doc = window.parent.document;
-        const els = Array.from(doc.querySelectorAll('.reveal'));
-        const unbound = els.filter(el => !el.dataset.revealBound);
-        if (!unbound.length) return;
-        unbound.forEach(el => { el.dataset.revealBound = "1"; });
 
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach((entry) => {
-                if (entry.isIntersecting) {
-                    entry.target.classList.add('visible');
-                    observer.unobserve(entry.target);
-                }
-            });
-        }, { threshold: 0.15, root: null, rootMargin: "0px 0px -40px 0px" });
-
-        unbound.forEach(el => observer.observe(el));
-    })();
-    </script>
-    """,
-    height=0,
-)
-
-# ----------------------------------------------------------------------------
-# FOOTER
-# ----------------------------------------------------------------------------
-raw_html(
-    """
-    <div class="footer">
-        FADED<span>FOR</span>LESS - Premium cuts. Fair prices.
-    </div>
-    """
-)
+if current_page not in ("Home", "Pricing", "Book Now"):
+    raw_html(f'<div class="footer">{logo_html(56)}<span>FadedForLess</span><a href="{INSTAGRAM_URL}" target="_blank" rel="noopener">Instagram ↗</a></div>')

@@ -1,0 +1,57 @@
+/* Host widgets share the studio palette, type and touch targets. */
+:root{--gold:#fff;--muted:#b3b3bb;--border:#303033;color-scheme:dark}
+.stApp,[data-testid=stAppViewContainer],.stMain{background:#080809;color:#f8f8fa;font-family:"Helvetica Neue",Arial,sans-serif}
+[data-testid=stHeader],[data-testid=stToolbar],#MainMenu,footer:not(.ffl-footer){display:none!important}
+.stMainBlockContainer,.block-container{max-width:100%!important;padding:0!important}
+[data-testid=stMainBlockContainer]>[data-testid=stVerticalBlock]{gap:0}
+.st-key-inner_panel,.st-key-clients_panel{max-width:760px!important;margin:0 auto!important;padding:0 22px!important;box-sizing:border-box}
+.st-key-auth_tabs{max-width:510px!important;margin:auto}
+.st-key-clients_panel{max-width:1060px!important}
+.stApp h1,.stApp h2,.stApp h3,.stApp h4{font-family:inherit;letter-spacing:-.045em;color:white}
+.section{padding:46px 22px 16px;text-align:center}
+.eyebrow{text-transform:uppercase;font-size:11px;letter-spacing:.16em;color:#b4b4bb;font-weight:600}
+.section .section-title{font:bold clamp(34px,4.5vw,60px)/1.05 Arial,sans-serif;letter-spacing:-.065em;padding:14px 0 4px}
+.section .section-sub{font-size:16px;color:#b5b5bc;max-width:530px;line-height:1.5}
+.stApp [data-testid=stForm],.appt-card,.admin-appt-row,.rewards-card{background:#141416;border:1px solid #303033;border-radius:18px;padding:clamp(16px,3vw,30px);color:#fff;overflow-wrap:anywhere}
+.stApp [data-testid=stForm]{margin:8px 0 14px}
+.stApp [data-baseweb=input],.stApp [data-baseweb=select]>div,.stApp [data-baseweb=textarea]{background:#101012;border:1px solid #3c3c40;border-radius:12px;min-height:48px;color:#fff}
+.stApp input,.stApp textarea{font-size:16px!important;color:#fff}
+.stApp .stButton button,.stApp .stDownloadButton button,.stApp .stFormSubmitButton button{min-height:46px;border-radius:28px;padding:10px 20px;border:1px solid #474749;background:#19191c;color:white;font-weight:600}
+.stApp .stFormSubmitButton button,.stApp button[kind=primary],.st-key-avail_save_btn button,.st-key-settings_save_btn button{width:100%;border:none;background:#fafafa;color:#0b0b0b}
+.stApp .stFormSubmitButton,.stApp .stFormSubmitButton>div{width:100%}
+.stApp .stButton button:hover,.stApp .stFormSubmitButton button:hover{background:#e8e8ee;color:black}
+.stTabs [data-baseweb=tab-list]{display:flex;gap:0}
+.stTabs [data-baseweb=tab]{flex:1;min-height:48px}
+.stTabs [aria-selected=true]{font-weight:bold}
+.stApp [data-testid=stExpander] details{border-color:#36363b;border-radius:14px;background:#111113}
+.stApp [data-testid=stExpander] summary{min-height:48px}
+.stApp a{color:#fff}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin:14px 0}
+.cal-dow,.cal-cell{text-align:center;font-size:13px;color:#b5b5bb}
+.cal-cell{background:#171719;padding:10px 2px;border-radius:9px;min-height:62px}
+.cal-cell.empty{background:none}
+.cal-cell.today{outline:1px solid white}
+.cal-daynum,.admin-appt-time,.admin-appt-cust,.appt-service{font-size:17px;font-weight:650;color:white}
+.cal-count{font-size:12px;color:white}
+.admin-appt-row,.appt-card,.referral-code-box,.punch-row,.footer{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.appt-meta,.admin-appt-service,.rewards-card-sub,.chip{font-size:15px;color:#b4b4be}
+.status-pill,.free-badge,.chip{padding:4px 10px;border-radius:20px;background:#29292c;color:white;font-size:13px}
+.rewards-card-title,.credit-balance-line,.referral-code{font-weight:bold;font-size:26px;letter-spacing:-.04em}
+.rewards-card-sub{margin:10px 0}
+.punch-row,.referral-code-box{padding:16px 0}
+.punch{height:50px;width:50px;border:1px dashed #85858b;border-radius:50%;display:grid;place-items:center}
+.punch.filled{background:white;color:black}
+.reward-banner{background:#efeff2;color:#101012;padding:14px;border-radius:12px}
+.referral-code{letter-spacing:.08em;user-select:all}
+.footer{margin:24px auto 0;width:90%;max-width:1376px;border-top:1px solid #333;padding:22px 0 calc(22px + env(safe-area-inset-bottom));font-weight:bold}
+.footer a{margin-left:auto;text-decoration:none}
+@media(max-width:760px){
+.section{padding-top:28px}
+.st-key-inner_panel,.st-key-clients_panel{padding-inline:16px!important}
+.cal-grid{gap:3px}.cal-cell{min-height:50px}.cal-count{font-size:10px}.cal-daynum{font-size:14px}
+.stApp .stButton button,.stApp .stDownloadButton button{width:100%}
+[class*=st-key-avail_row_] [data-testid=stHorizontalBlock]{flex-wrap:nowrap;gap:6px}
+[class*=st-key-avail_row_] [data-testid=stColumn]{min-width:0!important;flex:1 1 0!important}
+.stApp [data-testid=stForm]{padding:16px}
+.footer{font-size:14px;gap:10px}
+}

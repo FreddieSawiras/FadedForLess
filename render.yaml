@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: virginia
-    buildCommand: pip install "streamlit>=1.45,<2" libsql && python prepare_host.py
+    buildCommand: pip install "streamlit>=1.58,<2" libsql && python prepare_host.py
     startCommand: python -m streamlit run hosted.py --server.address=0.0.0.0 --server.port=$PORT --server.headless=true --server.fileWatcherType=none --browser.gatherUsageStats=false
     healthCheckPath: /_stcore/health
     envVars:

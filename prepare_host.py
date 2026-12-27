@@ -51,9 +51,7 @@ src = src.replace(owner_login_anchor, '                            device_login.
 assignment = '                                st.session_state.user = user'
 assert src.count(assignment + '\n') == 2
 src = src.replace(assignment + '\n', assignment + '\n                                device_login.remember(user, save_device)\n')
-for indent in (16,24):
-    pad = " " * indent
-    replace("^" + pad + r"st\.session_state\.user = None\n" + pad + r"st\.rerun\(\)$", pad + "device_login.logout()")
+replace(r'^def logout_studio\(\):\n(?:    .*\n)+', 'def logout_studio():\n    device_login.logout()\n')
 
 replace(r'^            with tab_signup:$', '''                with st.expander("Forgot password?"):
                     import password_recovery
@@ -90,7 +88,7 @@ start = src.index("def init_db():")
 end = start + 1 + re.search(r"(?m)^def ", src[start+1:]).start()
 region = src[start:end]
 assert region.count("    conn = get_conn()") == 1
-region = region.replace("    conn = get_conn()", '''    conn = _get_conn()
+region = region.replace("    conn = get_conn()", r'''    conn = _get_conn()
     columns = {}
     def ensure_column(stmt):
         table, col = re.match(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", stmt).groups()

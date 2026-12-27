@@ -129,7 +129,7 @@ routes = [Route("/ffl-device", exchange, methods=["POST"])]
 def sync_browser(token):
     ticket = grant(token)
     destination = ("/?page=Your+Appointments" if token.startswith(OWNER_PREFIX) else "/?page=Book+Now") if token else "/?page=Log+In"
-    st.html("""<div id="ffl-sync" style="color:#d4af37;padding:2rem">Updating sign-in...</div>
+    st.html("""<div id="ffl-sync" style="background:#080809;color:white;padding:3rem;text-align:center;font:16px Arial"><img style="display:block;margin:auto" width="92" alt="FFL" src="/ffl-assets/logo.png">Updating sign-in…</div>
     <script>
     (async () => {
       try {
