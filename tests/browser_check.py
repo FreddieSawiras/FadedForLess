@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 URL = "http://127.0.0.1:8743"
 
 def check(page):
+    subprocess.run([sys.executable, "tests/check_features.py"], check=True)
     page.set_default_timeout(12000)
     expect.set_options(timeout=12000)
     def button(name):
@@ -20,14 +21,14 @@ def check(page):
         return page.get_by_label(name, exact=True).filter(visible=True).first
     def visit(name, heading):
         print("Opening", name, flush=True)
-        page.locator(f'.shortcuts [data-page="{name}"]').click()
+        page.locator(f'.shortcuts [data-page="{name}"]:not(.who)').click()
         expect(page.locator(".section-title")).to_have_text(heading)
         expect(page.locator('[data-testid="stException"]')).to_have_count(0)
     def no_overflow():
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
         assert page.locator("#ffl").evaluate("el=>el.scrollWidth<=el.clientWidth+2")
     page.goto(URL)
-    expect(page.locator("h1")).to_be_visible(timeout=20000)
+    expect(page.locator("#ffl h1")).to_be_visible(timeout=20000)
     for width in (320,390,768,1440,390):
         page.set_viewport_size({"width":width,"height":844})
         no_overflow()
@@ -80,6 +81,7 @@ def check(page):
     field("Phone Number").fill("555-0199")
     button("Save Changes").click()
     expect(button("Change password")).to_be_visible()
+    expect(field("Phone Number")).to_have_value("555-0199")
     page.locator('.shortcuts [data-do="logout"]').click()
     expect(page.get_by_role("tab",name="Log In")).to_be_visible()
     print("Rewards, profile, photo upload and logout OK",flush=True)
