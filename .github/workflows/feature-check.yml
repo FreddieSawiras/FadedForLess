@@ -1,0 +1,21 @@
+name: FadedForLess feature checks
+on:
+  push:
+    branches: [ffl-feature-checks]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'streamlit>=1.58,<2' libsql playwright
+      - run: python prepare_host.py
+      - run: python -m playwright install chromium
+      - run: python tests/browser_check.py
