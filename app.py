@@ -4,6 +4,7 @@
 import streamlit as st
 import schedule as shop
 import punch_mail
+import calendar_sync
 from html import escape
 from datetime import timezone
 import streamlit.components.v1 as components
@@ -343,6 +344,8 @@ def init_db():
     conn.commit()
     punch_mail.setup(conn)
     punch_mail.wake()
+    if calendar_sync.enabled():
+        calendar_sync.wake()
 
 
 # ----------------------------------------------------------------------------
@@ -602,6 +605,7 @@ def create_appointment(user_id, service_key, appt_date, appt_time, notes, credit
             (credit_cents_to_apply, user_id),
         )
     conn.commit()
+    calendar_sync.wake()
     public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
@@ -740,6 +744,7 @@ def _cancel_visit(appt_id, user_id, *, by_owner):
                          "loyalty_free_earned=loyalty_free_earned+? WHERE id=?",
                          (credit or 0, int(bool(reward)), uid))
         conn.commit()
+        calendar_sync.wake()
         refresh_schedule()
     notify_cancel(name, email, service, day, label, by_owner=by_owner)
     return True
@@ -765,6 +770,7 @@ def reschedule_appointment(appt_id, user_id, new_date, new_time):
         (new_date.isoformat(), new_time, appt_id, user_id),
     )
     conn.commit()
+    calendar_sync.wake()
     public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
@@ -804,6 +810,7 @@ def _move_owner(appt_id, new_date, new_time):
         (new_date.isoformat(), new_time, appt_id),
     )
     conn.commit()
+    calendar_sync.wake()
     public_times.clear()
     _get_booked_slots_cached.clear()
     _get_appointments_cached.clear()
