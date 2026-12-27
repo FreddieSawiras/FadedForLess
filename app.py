@@ -724,7 +724,7 @@ def cancel_appointment(appt_id, user_id):
     return _cancel_visit(appt_id, user_id, by_owner=False)
 
 
-def _cancel_visit(appt_id, user_id, *, by_owner):
+def _cancel_visit(appt_id, user_id, *, by_owner, expected=None):
     with shop.WRITE_LOCK:
         conn = get_conn()
         scope = "" if by_owner else " AND a.user_id = ?"
@@ -738,6 +738,8 @@ def _cancel_visit(appt_id, user_id, *, by_owner):
         if not row:
             return False
         service, day, label, name, email, uid, credit, reward, checked = row
+        if by_owner and (day < shop.today().isoformat() or (expected is not None and expected != (day, label))):
+            return False
         conn.execute("UPDATE appointments SET status='Cancelled' WHERE id=? AND status='Confirmed'", (appt_id,))
         if not checked and (credit or reward):
             conn.execute("UPDATE users SET credit_cents=credit_cents+?, "
@@ -782,43 +784,38 @@ def reschedule_appointment(appt_id, user_id, new_date, new_time):
     return True, "Appointment updated."
 
 
-def admin_cancel_appointment(appt_id):
-    return _cancel_visit(appt_id, None, by_owner=True)
+def admin_cancel_appointment(appt_id, expected=None):
+    return _cancel_visit(appt_id, None, by_owner=True, expected=expected)
 
 
-def admin_reschedule_appointment(appt_id, new_date, new_time):
+def admin_reschedule_appointment(appt_id, new_date, new_time, expected=None):
     with shop.WRITE_LOCK:
-        return _move_owner(appt_id, new_date, new_time)
+        return _move_owner(appt_id, new_date, new_time, expected)
 
 
-def _move_owner(appt_id, new_date, new_time):
-    """Owner-only reschedule — not scoped to a single user_id. Returns (ok, message)."""
+def _move_owner(appt_id, new_date, new_time, expected=None):
+    """Owner reschedule. Keep the authoritative availability check under the write lock."""
     conn = get_conn()
-    record = conn.execute(
-        "SELECT price FROM appointments WHERE id=? AND status='Confirmed' ",
-        (appt_id,)
+    row = conn.execute(
+        "SELECT a.price,a.service,a.appt_date,a.appt_time,u.name,u.email "
+        "FROM appointments a JOIN users u ON u.id=a.user_id "
+        "WHERE a.id=? AND a.status='Confirmed'", (appt_id,)
     ).fetchone()
-    if not record or not shop.is_open(conn, new_date, new_time, record[0], appt_id):
+    if not row:
+        return False, "This appointment has changed. Refresh your schedule."
+    price, service, old_date, old_time, name, email = row
+    if old_date < shop.today().isoformat() or (expected is not None and expected != (old_date, old_time)):
+        return False, "This appointment has changed. Refresh your schedule."
+    if not shop.is_open(conn, new_date, new_time, price, appt_id):
         return False, "That time is no longer available. Choose another."
-    old_row = conn.execute(
-        "SELECT a.service, a.appt_date, a.appt_time, u.name, u.email "
-        "FROM appointments a JOIN users u ON u.id = a.user_id WHERE a.id = ?",
-        (appt_id,),
-    ).fetchone()
     conn.execute(
         "UPDATE appointments SET appt_date = ?, appt_time = ?, reminder_sent = 0 WHERE id = ?",
         (new_date.isoformat(), new_time, appt_id),
     )
     conn.commit()
     calendar_sync.wake()
-    public_times.clear()
-    _get_booked_slots_cached.clear()
-    _get_appointments_cached.clear()
-    _get_all_appointments_cached.clear()
-    _get_unchecked_appointments_cached.clear()
-    if old_row:
-        service, old_date, old_time, name, email = old_row
-        notify_reschedule(name, email, service, old_date, old_time, new_date.isoformat(), new_time, by_owner=True)
+    refresh_schedule()
+    notify_reschedule(name, email, service, old_date, old_time, new_date.isoformat(), new_time, by_owner=True)
     return True, "Appointment updated."
 
 
@@ -1893,6 +1890,8 @@ def handle_action(event):
         st.query_params["page"] = current_page
         st.session_state.pop("moving", None)
         st.session_state.pop("manage_visit", None)
+        st.session_state.pop("_owner_calendar_panel_request", None)
+        st.session_state.pop("_owner_hours_panel_request", None)
         return
     if action == "logout" and st.session_state.user:
         logout_studio()
@@ -2238,199 +2237,78 @@ def render_my_schedule():
         """
     )
 
-    mid = st.container(key="inner_panel")
-    with mid:
-        all_appts = get_all_appointments()
-        active_appts = sorted((a for a in all_appts if a[6] == "Confirmed"), key=lambda a:(a[3],shop.minutes(a[4])))
+    import owner_panel
 
-        by_date = {}
-        for appt in active_appts:
-            by_date.setdefault(appt[3], []).append(appt)
-
-        if "schedule_month" not in st.session_state:
-            today = shop.today()
-            st.session_state.schedule_month = (today.year, today.month)
-
-        year, month = st.session_state.schedule_month
-
-        nav_prev, nav_label, nav_next = st.columns([1, 3, 1])
-        with nav_prev:
-            if st.button("← Prev"):
-                m = month - 1
-                y = year
-                if m == 0:
-                    m, y = 12, year - 1
-                st.session_state.schedule_month = (y, m)
-                st.rerun()
-        with nav_label:
-            st.markdown(
-                f"<h4 style='text-align:center; margin:6px 0;'>{cal_module.month_name[month]} {year}</h4>",
-                unsafe_allow_html=True,
-            )
-        with nav_next:
-            if st.button("Next →"):
-                m = month + 1
-                y = year
-                if m == 13:
-                    m, y = 1, year + 1
-                st.session_state.schedule_month = (y, m)
-                st.rerun()
-
-        today = shop.today()
-        picked_day = st.session_state.get("owner_schedule_day")
-        if not isinstance(picked_day, date) or (picked_day.year, picked_day.month) != (year, month):
-            picked_day = today if (year, month) == (today.year, today.month) else date(year, month, 1)
-            st.session_state.owner_schedule_day = picked_day
-
-        def select_schedule_day(day):
-            st.session_state.owner_schedule_day = day
-
-        weeks = cal_module.Calendar(firstweekday=6).monthdayscalendar(year, month)
-        with st.container(key="owner_calendar"):
-            weekdays = st.columns(7, gap="small")
-            for col, label in zip(weekdays, ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]):
-                with col:
-                    st.markdown(f'<div class="cal-dow">{label}</div>', unsafe_allow_html=True)
-            for week in weeks:
-                for col, day_num in zip(st.columns(7, gap="small"), week):
-                    if not day_num:
-                        continue
-                    this_date = date(year, month, day_num)
-                    iso = this_date.isoformat()
-                    count = len(by_date.get(iso, []))
-                    label = f"**{day_num}**  \n{count} booked" if count else f"**{day_num}**"
-                    day_key = "owner_today_" if this_date == today else "owner_day_"
-                    with col:
-                        st.button(
-                            label,
-                            key=f"{day_key}{iso}",
-                            type="primary" if this_date == picked_day else "secondary",
-                            width="stretch",
-                            help=f"{this_date.strftime('%A, %B %d, %Y')} — {count} booked",
-                            on_click=select_schedule_day,
-                            args=(this_date,),
-                        )
-
-        st.markdown(f"#### Daily schedule · {picked_day.strftime('%a, %b %d')}")
-        day_appts = by_date.get(picked_day.isoformat(), [])
-        editable_ids = {a[0] for a in day_appts if a[3] >= today.isoformat()}
-        if st.session_state.get("admin_editing_appt_id") not in editable_ids:
-            st.session_state.admin_editing_appt_id = None
-        if st.session_state.get("cancel_owner") not in editable_ids:
-            st.session_state.pop("cancel_owner", None)
-
-        if not day_appts:
-            st.markdown(
-                '<p style="color:#aaaab0;">No appointments booked for this day.</p>',
-                unsafe_allow_html=True,
-            )
+    # Browser handles calendar navigation and editing without rerunning Python.
+    # Only the owner can reach this handler; every write is verified against the DB.
+    request = st.session_state.pop("_owner_calendar_panel_request", None)
+    message, ok = None, None
+    today = shop.today()
+    selected = st.session_state.get("owner_calendar_selected", today.isoformat())
+    revision = st.session_state.get("owner_calendar_revision", 0)
+    if isinstance(request, dict):
+        revision += 1
+        st.session_state.owner_calendar_revision = revision
+        try:
+            selected = date.fromisoformat(request.get("selected", "")).isoformat()
+        except (TypeError, ValueError):
+            selected = today.isoformat()
+        action = request.get("type")
+        ident = request.get("id")
+        expected = (request.get("old_date"), request.get("old_time"))
+        if action == "refresh":
+            _get_all_appointments_cached.clear()
+            _get_all_settings_cached.clear()
+            ok, message = True, "Schedule refreshed."
+        elif action == "cancel" and type(ident) is int:
+            ok = admin_cancel_appointment(ident, expected=expected)
+            message = "Appointment cancelled." if ok else "This appointment has changed. Refresh your schedule."
+            if not ok:
+                _get_all_appointments_cached.clear()
+        elif action == "move" and type(ident) is int:
+            slot = request.get("slot")
+            try:
+                new_date = date.fromisoformat(request.get("date", ""))
+            except (TypeError, ValueError):
+                new_date = None
+            if new_date and type(slot) is int and 0 <= slot < len(shop.TIMES):
+                ok, message = admin_reschedule_appointment(ident, new_date, shop.TIMES[slot], expected=expected)
+                if ok:
+                    selected = new_date.isoformat()
+                else:
+                    _get_all_appointments_cached.clear()
+                    _get_all_settings_cached.clear()
+            else:
+                ok, message = False, "Choose a valid date and time."
         else:
-            for appt_id, service, price, appt_date_str, appt_time_str, notes, status, cust_name, cust_phone, cust_email, used_free_reward, discount in day_appts:
-                contact = cust_phone or cust_email or ""
-                price_bit = amount_due(price, used_free_reward, discount)
-                with st.expander(f"{appt_time_str} — {cust_name} ({service})"):
-                    raw_html(
-                        f"""
-                        <div class="admin-appt-row" style="margin-bottom:10px;">
-                            <div class="admin-appt-time">{appt_time_str}</div>
-                            <div style="flex:1; min-width:160px;">
-                                <div class="admin-appt-cust">{escape(cust_name)}</div>
-                                <div class="admin-appt-service"><span class="gold-tag">{service} · {price_bit}{" · " + escape(contact) if contact else ""}</span></div>
-                                {f'<div class="visit-notes">{escape(notes)}</div>' if notes else ""}
-                            </div>
-                        </div>
-                        """
-                    )
-                    if appt_id not in editable_ids:
-                        continue
+            ok, message = False, "Invalid request."
+        st.session_state.owner_calendar_selected = selected
 
-                    btn_a, btn_b = st.columns(2)
-                    with btn_a:
-                        if st.button("Change Time", key=f"admin_change_{appt_id}", width="stretch"):
-                            st.session_state.pop("cancel_owner", None)
-                            st.session_state.admin_editing_appt_id = (
-                                None if st.session_state.admin_editing_appt_id == appt_id else appt_id
-                            )
-                            st.rerun()
-                    with btn_b:
-                        if st.button("Cancel", key=f"admin_cancel_{appt_id}", width="stretch"):
-                            st.session_state.admin_editing_appt_id = None
-                            st.session_state.cancel_owner = appt_id
-                            st.rerun()
-
-                    if st.session_state.get("cancel_owner") == appt_id:
-                        st.warning(f"Cancel {cust_name}'s appointment?")
-                        confirm_col, keep_col = st.columns(2)
-                        with confirm_col:
-                            confirm = st.button("Confirm cancellation", key=f"confirm_cancel_{appt_id}")
-                        with keep_col:
-                            keep = st.button("Keep appointment", key=f"keep_{appt_id}")
-                        if keep:
-                            st.session_state.pop("cancel_owner", None)
-                            st.rerun()
-                        if confirm:
-                            st.session_state.pop("cancel_owner", None)
-                            with st.spinner("Cancelling..."):
-                                admin_cancel_appointment(appt_id)
-                            st.rerun()
-
-                    if st.session_state.admin_editing_appt_id == appt_id:
-                        # Not st.form — same reasoning as the customer reschedule:
-                        # the time list must refresh the instant the date changes.
-                        with st.container(key=f"admin_reschedule_widget_{appt_id}"):
-                            st.markdown(f"**Reschedule {cust_name} - {service}**")
-                            rc_a, rc_b = st.columns(2)
-                            with rc_a:
-                                new_date = st.date_input(
-                                    "New date",
-                                    min_value=shop.today(),
-                                    max_value=shop.today() + timedelta(days=60),
-                                    value=min(shop.today()+timedelta(days=60), max(shop.today(),date.fromisoformat(appt_date_str))),
-                                    key=f"admin_reschedule_date_{appt_id}",
-                                )
-                            with rc_b:
-                                slots = shop.openings(get_conn(), shop.duration(price), appt_id, single=new_date)
-                                available_times = [shop.TIMES[t] for t in slots.get(new_date.isoformat(), [])]
-                                if available_times:
-                                    current_idx = (
-                                        available_times.index(appt_time_str)
-                                        if appt_time_str in available_times
-                                        else 0
-                                    )
-                                    new_time = st.selectbox(
-                                        "New time",
-                                        available_times,
-                                        index=current_idx,
-                                        key=f"admin_reschedule_time_{appt_id}",
-                                    )
-                                else:
-                                    new_time = None
-                                    st.selectbox(
-                                        "New time",
-                                        ["Fully booked - pick another day"],
-                                        disabled=True,
-                                        key=f"admin_reschedule_time_full_{appt_id}",
-                                    )
-                            save_col, cancel_col = st.columns(2)
-                            with save_col:
-                                save_clicked = st.button("Save New Time", key=f"admin_reschedule_save_{appt_id}")
-                            with cancel_col:
-                                cancel_clicked = st.button("Nevermind", key=f"admin_reschedule_cancel_{appt_id}")
-                            if save_clicked:
-                                if new_time is None:
-                                    st.error("That day is fully booked - please choose another date.")
-                                else:
-                                    with st.spinner("Saving new time..."):
-                                        ok, msg = admin_reschedule_appointment(appt_id, new_date, new_time)
-                                    if ok:
-                                        st.session_state.admin_editing_appt_id = None
-                                        st.success("Appointment updated.")
-                                        st.rerun()
-                                    else:
-                                        st.error(msg)
-                            if cancel_clicked:
-                                st.session_state.admin_editing_appt_id = None
-                                st.rerun()
+    now = datetime.now(shop.SHOP)
+    today = now.date()
+    active = sorted((a for a in get_all_appointments() if a[6] == "Confirmed"),
+                    key=lambda a: (a[3], shop.minutes(a[4])))
+    visits = [
+        dict(id=a[0], service=a[1], price=amount_due(a[2], a[10], a[11]), date=a[3],
+             time=a[4], slot=shop.minutes(a[4]) // 30, length=shop.duration(a[2]) // 30,
+             notes=a[5] or "", name=a[7], contact=a[8] or a[9] or "")
+        for a in active
+    ]
+    settings = _get_all_settings_cached()
+    # Precompute just the business-hours/DST/past-time constraints. The browser
+    # filters collisions using the appointment snapshot, excluding the selected
+    # booking. The server still checks current openings again before saving.
+    available = {
+        str(length // 30): shop.openings_from_data(settings, (), length, now=now)
+        for length in (30, 60)
+    }
+    with st.container(key="inner_panel"):
+        owner_panel.render_calendar(dict(
+            mode="calendar", today=today.isoformat(), selected=selected,
+            days=[(today + timedelta(days=i)).isoformat() for i in range(shop.WINDOW + 1)],
+            times=shop.TIMES, available=available, appointments=visits,
+            message=message, ok=ok, revision=revision,
+        ))
     st.markdown("<div style='height:60px;'></div>", unsafe_allow_html=True)
 
 
@@ -2711,49 +2589,43 @@ def render_settings():
                 'closed entirely.</p>',
                 unsafe_allow_html=True,
             )
-            day_inputs = {}
+            import owner_panel
+            request = st.session_state.pop("_owner_hours_panel_request", None)
+            hours = []
             for wd_key, wd_label in WEEKDAYS:
                 cur_start, cur_end, cur_closed = get_day_hours(wd_key)
-                with st.container(key=f"avail_row_{wd_key}"):
-                    day_a, day_b, day_c = st.columns([1.1, 1.1, 0.8])
-                    with day_a:
-                        start_idx = FULL_DAY_SLOTS.index(cur_start) if cur_start in FULL_DAY_SLOTS else 0
-                        d_start = st.selectbox(
-                            f"{wd_label} opens",
-                            FULL_DAY_SLOTS,
-                            index=start_idx,
-                            key=f"avail_{wd_key}_start_select",
-                            disabled=st.session_state.get(f"avail_{wd_key}_closed_check", cur_closed),
-                        )
-                    with day_b:
-                        end_idx = (
-                            FULL_DAY_SLOTS.index(cur_end) if cur_end in FULL_DAY_SLOTS else len(FULL_DAY_SLOTS) - 1
-                        )
-                        d_end = st.selectbox(
-                            f"{wd_label} closes",
-                            FULL_DAY_SLOTS,
-                            index=end_idx,
-                            key=f"avail_{wd_key}_end_select",
-                            disabled=st.session_state.get(f"avail_{wd_key}_closed_check", cur_closed),
-                        )
-                    with day_c:
-                        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                        d_closed = st.checkbox("Closed", value=cur_closed, key=f"avail_{wd_key}_closed_check")
-                day_inputs[wd_key] = (d_start, d_end, d_closed)
-
-            if st.button("Save Availability", key="avail_save_btn"):
-                errors = []
-                for wd_key, wd_label in WEEKDAYS:
-                    d_start, d_end, d_closed = day_inputs[wd_key]
-                    if not d_closed and datetime.strptime(d_end, "%I:%M %p") <= datetime.strptime(d_start, "%I:%M %p"):
-                        errors.append(wd_label)
-                if errors:
-                    st.error(f"Closing time has to be after opening time for: {', '.join(errors)}.")
+                hours.append(dict(key=wd_key, label=wd_label,
+                                  start=cur_start if cur_start in FULL_DAY_SLOTS else FULL_DAY_SLOTS[0],
+                                  end=cur_end if cur_end in FULL_DAY_SLOTS else FULL_DAY_SLOTS[-1],
+                                  closed=cur_closed))
+            message, ok = None, None
+            if isinstance(request, dict) and request.get("type") == "save":
+                submitted = request.get("hours")
+                expected_keys = {h["key"] for h in hours}
+                inputs = {}
+                if isinstance(submitted, list):
+                    for item in submitted:
+                        if not isinstance(item, dict):
+                            break
+                        key, start, end, closed = (item.get(k) for k in ("key", "start", "end", "closed"))
+                        if (not isinstance(key, str) or key not in expected_keys or key in inputs
+                                or start not in FULL_DAY_SLOTS or end not in FULL_DAY_SLOTS or type(closed) is not bool):
+                            break
+                        inputs[key] = (start, end, closed)
+                if not isinstance(submitted, list) or len(submitted) != len(hours) or set(inputs) != expected_keys:
+                    ok, message = False, "Please choose valid opening and closing times."
                 else:
-                    with st.spinner("Saving availability..."):
-                        save_weekly_hours(day_inputs)
-                    st.session_state.avail_just_saved = True
-                    st.rerun()
+                    errors = [label for key, label in WEEKDAYS if not inputs[key][2]
+                              and shop.minutes(inputs[key][1]) <= shop.minutes(inputs[key][0])]
+                    for day in hours:
+                        day["start"], day["end"], day["closed"] = inputs[day["key"]]
+                    if errors:
+                        ok, message = False, "Closing time must be after opening time for: " + ", ".join(errors)
+                    else:
+                        save_weekly_hours(inputs)
+                        ok, message = True, "Availability saved."
+            owner_panel.render_hours(dict(mode="hours", options=FULL_DAY_SLOTS,
+                                          hours=hours, message=message, ok=ok))
 
             st.markdown("<div style='height:32px;'></div>", unsafe_allow_html=True)
             st.markdown("#### Email Notifications")
