@@ -2276,32 +2276,42 @@ def render_my_schedule():
                 st.session_state.schedule_month = (y, m)
                 st.rerun()
 
-        weeks = cal_module.Calendar(firstweekday=6).monthdayscalendar(year, month)
-        dow_html = "".join(f'<div class="cal-dow">{d}</div>' for d in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])
-        cells_html = ""
         today = shop.today()
-        for week in weeks:
-            for day_num in week:
-                if day_num == 0:
-                    cells_html += '<div class="cal-cell empty"></div>'
-                    continue
-                this_date = date(year, month, day_num)
-                iso = this_date.isoformat()
-                count = len(by_date.get(iso, []))
-                today_class = " today" if this_date == today else ""
-                count_html = f'<div class="cal-count">{count} booked</div>' if count else ""
-                cells_html += f'<div class="cal-cell{today_class}"><div class="cal-daynum">{day_num}</div>{count_html}</div>'
-        raw_html(f'<div class="cal-grid">{dow_html}{cells_html}</div>')
+        picked_day = st.session_state.get("owner_schedule_day")
+        if not isinstance(picked_day, date) or (picked_day.year, picked_day.month) != (year, month):
+            picked_day = today if (year, month) == (today.year, today.month) else date(year, month, 1)
+            st.session_state.owner_schedule_day = picked_day
 
-        st.markdown("#### Daily schedule")
-        picked_day = st.date_input(
-            "Day",
-            value=today if (year, month) == (today.year, today.month) else date(year, month, 1),
-            key=f"schedule_{year}_{month}",
-            min_value=date(year, month, 1),
-            max_value=date(year, month, cal_module.monthrange(year, month)[1]),
-            label_visibility="collapsed",
-        )
+        def select_schedule_day(day):
+            st.session_state.owner_schedule_day = day
+
+        weeks = cal_module.Calendar(firstweekday=6).monthdayscalendar(year, month)
+        with st.container(key="owner_calendar"):
+            weekdays = st.columns(7, gap="small")
+            for col, label in zip(weekdays, ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]):
+                with col:
+                    st.markdown(f'<div class="cal-dow">{label}</div>', unsafe_allow_html=True)
+            for week in weeks:
+                for col, day_num in zip(st.columns(7, gap="small"), week):
+                    if not day_num:
+                        continue
+                    this_date = date(year, month, day_num)
+                    iso = this_date.isoformat()
+                    count = len(by_date.get(iso, []))
+                    label = f"**{day_num}**  \n{count} booked" if count else f"**{day_num}**"
+                    day_key = "owner_today_" if this_date == today else "owner_day_"
+                    with col:
+                        st.button(
+                            label,
+                            key=f"{day_key}{iso}",
+                            type="primary" if this_date == picked_day else "secondary",
+                            width="stretch",
+                            help=f"{this_date.strftime('%A, %B %d, %Y')} — {count} booked",
+                            on_click=select_schedule_day,
+                            args=(this_date,),
+                        )
+
+        st.markdown(f"#### Daily schedule · {picked_day.strftime('%a, %b %d')}")
         day_appts = by_date.get(picked_day.isoformat(), [])
         editable_ids = {a[0] for a in day_appts if a[3] >= today.isoformat()}
         if st.session_state.get("admin_editing_appt_id") not in editable_ids:
