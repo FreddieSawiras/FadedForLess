@@ -143,8 +143,8 @@ region=src[start:end]
 assert region.count("customer_stats = get_customer_stats()")==1
 region=region.replace("customer_stats = get_customer_stats()", "from ffl_performance import customer_snapshot\n        snapshot = customer_snapshot(get_conn())\n        customer_stats = get_customer_stats(snapshot)")
 region=region.replace("check_customer_frequencies()", "check_customer_frequencies(snapshot)")
-pattern=r'(?m)^            conn = get_conn\(\)\n            customers = conn\.execute\(\n                "SELECT id, name, phone FROM users ORDER BY name COLLATE NOCASE ASC"\n            \)\.fetchall\(\)'
-region,n=re.subn(pattern,'            customers = [(uid,name,phone) for uid,name,phone,_email in snapshot["customers"]]',region)
+pattern=r'(?m)^            conn = get_conn\(\)\n            customers = conn\.execute\(\n                "SELECT id, name, phone, loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC"\n            \)\.fetchall\(\)'
+region,n=re.subn(pattern,'            customers = [(uid,name,phone,snapshot["punches"].get(uid, 0)) for uid,name,phone,_email in snapshot["customers"]]',region)
 assert n==1
 for old,new in [('get_appointments(cust_id)','snapshot["appointments"].get(cust_id, [])'),('get_style_notes(cust_id)','snapshot["notes"].get(cust_id, [])'),('get_customer_frequency(cust_id)','get_customer_frequency(cust_id, snapshot)')]:
     assert region.count(old)==1
@@ -307,10 +307,10 @@ import ffl_performance as perf
 def check_performance():
     db = sqlite3.connect(":memory:")
     db.executescript("""
-      CREATE TABLE users(id INTEGER,name,email,phone,referral_code);
+      CREATE TABLE users(id INTEGER,name,email,phone,referral_code,loyalty_punches INTEGER);
       CREATE TABLE appointments(id INTEGER,user_id,service,price,appt_date,appt_time,notes,status,used_free_reward,loyalty_checked);
       CREATE TABLE style_notes(user_id,note,created_at);
-      INSERT INTO users VALUES(1,'Alpha','a@example.invalid',NULL,NULL),(2,'Beta','b@example.invalid','555-0000',NULL);
+      INSERT INTO users VALUES(1,'Alpha','a@example.invalid',NULL,NULL,3),(2,'Beta','b@example.invalid','555-0000',NULL,0);
       INSERT INTO appointments VALUES
        (1,1,'Fade','$10','2026-01-01','9:00 AM',NULL,'Confirmed',0,1),
        (2,1,'Full','$15','2026-02-01','9:00 AM',NULL,'Confirmed',0,1),
@@ -326,6 +326,7 @@ def check_performance():
     assert stats[1]["Total Cuts"]==1 and len(snapshot["appointments"][1])==3
     assert snapshot["notes"][1][0][0]=="note 2"
     assert len(snapshot["customers"])==2
+    assert snapshot["punches"] == {1: 3, 2: 0}
     for asset in perf.PUBLIC:
         assert perf.asset_url(asset).startswith("/ffl-assets/"+asset+"?v=")
     db.close()

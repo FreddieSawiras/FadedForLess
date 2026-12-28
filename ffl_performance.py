@@ -31,14 +31,16 @@ routes = [Route("/ffl-assets/{name}", serve_asset, methods=["GET","HEAD"])]
 
 def customer_snapshot(conn):
     """Three fresh queries for the entire owner-only Customers view."""
-    customers = conn.execute("SELECT id,name,phone,email FROM users ORDER BY name COLLATE NOCASE ASC").fetchall()
+    customer_rows = conn.execute("SELECT id,name,phone,email,loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC").fetchall()
+    customers = [tuple(row[:4]) for row in customer_rows]
+    punches = {row[0]: row[4] or 0 for row in customer_rows}
     appts = defaultdict(list)
     for row in conn.execute("SELECT user_id,id,service,price,appt_date,appt_time,notes,status,used_free_reward FROM appointments ORDER BY user_id,appt_date ASC,appt_time ASC").fetchall():
         appts[row[0]].append(tuple(row[1:]))
     notes = defaultdict(list)
     for row in conn.execute("SELECT user_id,note,created_at FROM style_notes ORDER BY user_id,created_at DESC").fetchall():
         notes[row[0]].append(tuple(row[1:]))
-    return {"customers":customers, "appointments":dict(appts), "notes":dict(notes)}
+    return {"customers":customers, "punches":punches, "appointments":dict(appts), "notes":dict(notes)}
 
 def customer_stats(snapshot):
     result = []
