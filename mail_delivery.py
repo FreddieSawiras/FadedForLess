@@ -6,20 +6,6 @@ import re
 from html.parser import HTMLParser
 
 
-# Branding stays visible without depending on an external image fetch.
-_LOGO = re.compile(
-    r"""<img\b(?=[^>]*\bsrc\s*=\s*["']https://[^"']+/ffl-assets/logo\.png(?:\?[^"']*)?["'])[^>]*>""",
-    re.IGNORECASE,
-)
-
-
-def prepare_html(html_body):
-    return _LOGO.sub(
-        '<p style="font-size:20px;font-weight:bold;color:#fafafa;margin:0 0 14px">FadedForLess</p>',
-        html_body,
-    )
-
-
 class _PlainEmail(HTMLParser):
     """Build a readable alternative with the same information and usable links."""
     BLOCKS = {"p", "div", "section", "h1", "h2", "h3", "h4", "ul", "ol", "tr", "blockquote"}
@@ -84,7 +70,6 @@ def send_webhook(to_email, subject, html_body):
     url = os.environ["MAIL_WEBHOOK"]
     if not url.startswith("https://script.google.com/macros/s/") or not url.endswith("/exec"):
         return False, "Invalid mail deployment URL"
-    html_body = prepare_html(html_body)
     payload = json.dumps(dict(to=to_email, subject=subject, html=html_body,
                               text=plain_text(html_body) or subject,
                               nonce=uuid.uuid4().hex, ts=int(time.time())))
