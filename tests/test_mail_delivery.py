@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mail_delivery import plain_text, prepare_html, send_webhook
+from mail_delivery import plain_text, send_webhook
 
 HTML = """<div><img src="https://fadedforless.onrender.com/ffl-assets/logo.png" alt="FadedForLess">
 <style>body {color:red}</style>
@@ -21,11 +21,7 @@ HTML = """<div><img src="https://fadedforless.onrender.com/ffl-assets/logo.png" 
 
 class DeliveryTests(unittest.TestCase):
     def test_message_contains_usable_text_and_links(self):
-        html = prepare_html(HTML)
-        self.assertNotIn("<img", html)
-        self.assertIn("FadedForLess", html)
-        self.assertIn("<strong>Full Haircut", html)
-        body = plain_text(html)
+        body = plain_text(HTML)
         self.assertIn("You're booked for:\nFull Haircut on Mon, Jan 4 at 3:30 PM", body)
         self.assertIn("Price: $15 & 60 minutes", body)
         self.assertIn("Manage appointment (https://fadedforless.onrender.com/?page=Book+Now)", body)
@@ -47,7 +43,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(payload["subject"], "Appointment Confirmed - FADEDFORLESS")
         self.assertEqual(payload["text"], plain_text(payload["html"]))
         self.assertIn("123456", payload["text"])
-        self.assertNotIn("<img", payload["html"])
+        self.assertEqual(payload["html"], HTML)
+        self.assertIn("<img", payload["html"])
         self.assertEqual(len(payload["nonce"]), 32)
 
     def test_disallow_other_webhook_host(self):
