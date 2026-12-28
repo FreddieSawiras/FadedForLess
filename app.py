@@ -2368,6 +2368,19 @@ def render_admin_punches():
         request = st.session_state.pop("_punch_request", None)
         if request:
             _apply_punch(*request)
+        with st.expander("Audit loyalty punches"):
+            st.caption("Check recorded paid-visit receipts. Only verified missing punches are restored; older or conflicting history is flagged for review.")
+            if st.button("Audit and restore verified punches", key="audit_punch_balances"):
+                with shop.WRITE_LOCK:
+                    report = punch_mail.audit_punch_balances(get_conn(), restore=True)
+                _get_unchecked_appointments_cached.clear()
+                restored = sum(row["Result"].startswith("Restored ") for row in report)
+                review = sum(row["Result"].startswith(("Review:", "No receipts")) for row in report)
+                st.session_state["_last_punch_audit"] = (report, restored, review)
+            if "_last_punch_audit" in st.session_state:
+                report, restored, review = st.session_state["_last_punch_audit"]
+                st.write(f"{len(report)} customers checked · {restored} restored · {review} require review")
+                st.dataframe(report, width="stretch", hide_index=True)
         rows = sorted(get_unchecked_appointments(), key=lambda a: (not a[10], a[3], shop.minutes(a[4])))
         if not rows:
             raw_html("""<div class="appt-card" style="justify-content:center">

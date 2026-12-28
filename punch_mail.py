@@ -74,6 +74,67 @@ def check_off(db, appointment, uid, now):
     return rows[0] if rows else None
 
 
+def audit_punch_balances(db, restore=False):
+    """Compare current balances with the retained paid-visit receipt journal.
+
+    A dismissed visit is not proof of a punch. A complete, consecutive
+    journal ending at progress 1 or 2 is proof of that cycle's balance.
+    Never lower a balance, create a reward, or resend a receipt. Ambiguous
+    history is reported for review rather than reconstructed from bookings.
+    """
+    customers = db.execute(
+        "SELECT id,name,loyalty_punches FROM users ORDER BY name COLLATE NOCASE"
+    ).fetchall()
+    history = {}
+    for rid, uid, progress, checked, appointment_uid in db.execute(
+        """SELECT m.rowid,m.recipient,m.progress,a.loyalty_checked,a.user_id
+           FROM ffl_punch_mail m LEFT JOIN appointments a ON a.id=m.appointment
+           WHERE m.kind='thanks' ORDER BY m.rowid"""
+    ).fetchall():
+        history.setdefault(uid, []).append((rid, progress, checked, appointment_uid))
+
+    report = []
+    for uid, name, current in customers:
+        receipts = history.get(uid, [])
+        expected = None
+        if not receipts:
+            status = "No receipts to verify"
+        elif any(type(progress) is not int or not 1 <= progress <= CYCLE
+                 or not checked or appointment_uid != uid
+                 for _, progress, checked, appointment_uid in receipts):
+            status = "Review: incomplete receipt evidence"
+        elif any(right[1] != left[1] % CYCLE + 1
+                 for left, right in zip(receipts, receipts[1:])):
+            status = "Review: receipt sequence changed"
+        else:
+            last_id, progress, _, _ = receipts[-1]
+            expected = progress % CYCLE
+            if current == expected:
+                status = "Matches receipt history"
+            elif type(current) is int and 0 <= current < expected:
+                status = "Missing " + str(expected - current)
+                if restore:
+                    changed = db.execute(
+                        """UPDATE users SET loyalty_punches=?
+                           WHERE id=? AND loyalty_punches=?
+                           AND ?=(SELECT MAX(rowid) FROM ffl_punch_mail
+                                  WHERE recipient=? AND kind='thanks')
+                           RETURNING loyalty_punches""",
+                        (expected, uid, current, last_id, uid),
+                    ).fetchall()
+                    db.commit()
+                    if changed:
+                        status = "Restored " + str(expected - current)
+                        current = expected
+                    else:
+                        status = "Review: balance changed; run audit again"
+            else:
+                status = "Review: count differs; no change"
+        report.append({"Customer": name, "Current punches": current,
+                       "Receipt balance": expected, "Result": status})
+    return report
+
+
 def set_unpaid(db, appointment, uid, enabled, now):
     if enabled:
         # Re-enabling after Stop never sends a second copy that day.
