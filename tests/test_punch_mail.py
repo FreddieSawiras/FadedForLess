@@ -151,5 +151,33 @@ class MailTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT loyalty_punches FROM users WHERE id=1").fetchone()[0],1)
 
 
+    def test_audit_repairs_only_recorded_missing_punches(self):
+        pm.check_off(self.db,1,1,self.now)
+        self.visit(2)
+        pm.check_off(self.db,2,1,self.now)
+        self.db.execute("UPDATE users SET loyalty_punches=0 WHERE id=1")
+        self.db.commit()
+        before = pm.audit_punch_balances(self.db)
+        self.assertEqual(before[0]["Result"],"Missing 2")
+        self.assertEqual(before[1]["Result"],"No receipts to verify")
+        repaired = pm.audit_punch_balances(self.db,restore=True)
+        self.assertEqual(repaired[0]["Result"],"Restored 2")
+        self.assertEqual(repaired[0]["Current punches"],2)
+        self.assertEqual(pm.audit_punch_balances(self.db,restore=True)[0]["Result"],"Matches receipt history")
+        self.assertEqual(self.db.execute("SELECT loyalty_punches,loyalty_free_earned,credit_cents FROM users ORDER BY id").fetchall(),
+                         [(2,0,0),(0,0,0)])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM ffl_punch_mail").fetchone()[0],2)
+
+    def test_audit_does_not_repair_ambiguous_sequence_or_reduce_balance(self):
+        pm.check_off(self.db,1,1,self.now)
+        self.db.execute("UPDATE users SET loyalty_punches=2 WHERE id=1")
+        self.db.commit()
+        self.assertIn("Review:",pm.audit_punch_balances(self.db,restore=True)[0]["Result"])
+        self.assertEqual(self.db.execute("SELECT loyalty_punches FROM users WHERE id=1").fetchone()[0],2)
+        self.visit(2)
+        pm.check_off(self.db,2,1,self.now)
+        self.assertEqual(pm.audit_punch_balances(self.db,restore=True)[0]["Result"],"Review: receipt sequence changed")
+
+
 if __name__ == "__main__":
     unittest.main()
