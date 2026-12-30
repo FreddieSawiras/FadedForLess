@@ -213,9 +213,12 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert abs(pulse-page.evaluate("probe.cut()"))<.15
     # White text over red in the first frames, gone by the after shot.
     def bright_pixels(at):
-        rgb=run("-ss",at,"-i",remix,"-frames:v","1","-vf","scale=180:320,crop=180:44:0:88","-pix_fmt","rgb24","-f","rawvideo","-")
-        return sum(min(rgb[j:j+3])>185 for j in range(0,len(rgb),3))
-    assert bright_pixels(.1)>15 and bright_pixels(1.8)==0
+        pixels=run("-i",remix,"-ss",at,"-frames:v","1","-vf","crop=720:176:0:352","-pix_fmt","gray","-f","rawvideo","-")
+        assert len(pixels)==720*176
+        return sum(v>195 for v in pixels)
+    initial,later=bright_pixels(.1),bright_pixels(1.8)
+    print("Caption brightness at original export resolution",initial,later)
+    assert initial>300 and later==0
     page.locator("#captions summary").click()
     page.locator("#captionFields textarea").fill("Your custom caption")
     assert not page.locator("#download").is_visible()
