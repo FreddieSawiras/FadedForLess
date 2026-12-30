@@ -67,3 +67,5 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 .shot button:disabled{opacity:.28}
 #editClips section+section{border-top:1px solid var(--edge)}
 #editClips section p{overflow-wrap:anywhere}
+
+.looks [data-look="8"]{grid-column:1/-1;letter-spacing:.01em}
