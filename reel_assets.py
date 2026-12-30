@@ -1,4 +1,7 @@
 """Build and serve the local-only Head Spin dependencies (MediaPipe, Apache 2.0)."""
+import asyncio
+import threading
+import time
 import hashlib
 import io
 from pathlib import Path
@@ -53,6 +56,28 @@ def install():
         + license_text, encoding="utf8")
 
 
+_lock = threading.Lock()
+_retry_at = 0.0
+_ready = False
+
+
+def ensure_installed():
+    """Only fetch fixed, public dependencies on first use, never user media."""
+    global _retry_at, _ready
+    with _lock:
+        if _ready:
+            return True
+        if time.monotonic() < _retry_at:
+            return False
+        try:
+            install()
+        except (OSError, ValueError, KeyError, tarfile.TarError):
+            _retry_at = time.monotonic() + 120
+            return False
+        _ready = True
+        return True
+
+
 async def serve(request):
     name = request.path_params["name"]
     if name == "head_spin.mjs":
@@ -63,7 +88,9 @@ async def serve(request):
         cache = "public, max-age=31536000, immutable"
     else:
         return Response(status_code=404)
-    if not path.is_file() or not (DEST / "NOTICE.txt").is_file():
+    if not _ready and not await asyncio.to_thread(ensure_installed):
+        return Response(status_code=503)
+    if not path.is_file():
         return Response(status_code=503)
     return FileResponse(path, media_type=TYPES[path.suffix],
                         headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})
