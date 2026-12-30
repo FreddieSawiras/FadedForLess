@@ -211,14 +211,26 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.locator("#undoCut").click()
     assert float(page.locator("#in1").input_value())==0
     assert not downloads
-    # A background pattern has no isolated face and must fall back safely.
+    # Without a head, keep the effect selected and show the positioning guides.
     def spin_preview():
         page.locator('[data-look="8"]').click()
         page.wait_for_function("()=>!document.querySelector('#settings').disabled")
         print("Mask result",page.locator("#status").inner_text(),page.locator("#styleHint").inner_text())
     spin_preview()
-    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
-    assert "Could not isolate" in page.locator("#status").inner_text()
+    assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
+    assert page.locator("#guide0").is_visible() and page.locator("#guide1").is_visible()
+    assert "oval cutout" in page.locator("#styleHint").inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.locator("#guide0").click(position={"x":55,"y":70})
+    page.locator("#guide1").press("ArrowLeft")
+    page.locator("#radius0").press("ArrowRight")
+    assert page.locator("#radius0").input_value()=="52"
+    page.locator("#reset0").click()
+    assert page.locator("#radius0").input_value()=="51"
+    page.locator('[data-look="3"]').click()
+    assert not page.locator("#spinEditor").is_visible()
+    page.locator('[data-look="8"]').click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     clear_sequence()
     portrait=base/"portrait.mp4"
     run("-loop","1","-i","/tmp/portrait.jpg","-vf",
@@ -247,12 +259,29 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     moving=sum(d>18 for d in changes[:260*180])
     print("Head Spin: changed pixels",moving,"background delta",still)
     assert moving>140 and still<3
-    # A missing model forces Match cut, with no further upload or API path.
+    # Missing model must leave a working, exportable spin on the device.
     page.route("**/selfie.tflite",lambda route: route.fulfill(status=503,body=""))
     page.locator('[data-look="3"]').click()
     spin_preview()
-    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
-    assert "could not start" in page.locator("#styleHint").inner_text()
+    assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
+    assert "unavailable" in page.locator("#styleHint").inner_text()
+    assert page.locator("#guide0").is_visible()
+    page.locator("#guide0").click(position={"x":78,"y":104})
+    page.locator("#guide1").click(position={"x":78,"y":104})
+    page.locator("#preview").click()
+    page.wait_for_timeout(150)
+    assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    with page.expect_download() as manual:
+        page.locator("#download").click()
+    path=base/"manual.mp4"
+    manual.value.save_as(path)
+    a,b=sample(1.06),sample(1.20)
+    changes=[abs(x-y) for x,y in zip(a,b)]
+    print("Manual spin movement",sum(d>18 for d in changes[:260*180]))
+    assert sum(d>18 for d in changes[:260*180])>140
+    assert sum(changes[280*180:])/(40*180)<3
     client.close()
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
