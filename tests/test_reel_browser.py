@@ -221,6 +221,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert page.locator("#guide0").is_visible() and page.locator("#guide1").is_visible()
     assert "oval cutout" in page.locator("#styleHint").inner_text()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    warmed_downloads=len(downloads)
+    assert any(url.endswith("selfie.tflite") for url in downloads)
     page.locator("#guide0").click(position={"x":55,"y":70})
     page.locator("#guide1").press("ArrowLeft")
     page.locator("#radius0").press("ArrowRight")
@@ -236,11 +238,23 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     run("-loop","1","-i","/tmp/portrait.jpg","-vf",
         "scale=330:500:force_original_aspect_ratio=decrease,pad=360:640:(ow-iw)/2:(oh-ih)/2:color=0x182434,drawbox=x=30:y=570:w=55:h=35:c=green:t=fill",
         "-t","1.2","-r","30","-c:v","libx264","-pix_fmt","yuv420p",portrait)
+    # Cover the initial Before frame while leaving clear frames nearby.
+    occluded=base/"occluded.mp4"
+    run("-i",portrait,"-vf","drawbox=x=0:y=0:w=iw:h=ih:c=black:t=fill:enable='between(t,0.78,0.93)'",
+        "-c:v","libx264","-pix_fmt","yuv420p",occluded)
+    add("before",occluded)
+    add("after",portrait)
+    spin_preview()
+    assert "Both heads detected using nearby frames" in page.locator("#styleHint").inner_text()
+    assert not page.locator("#guide0").is_visible()
+    assert len(downloads)==warmed_downloads
+    clear_sequence()
     add("before",portrait)
     add("after",portrait)
     spin_preview()
     assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
-    assert "Head Spin ready" in page.locator("#status").inner_text()
+    assert "Both heads detected." in page.locator("#styleHint").inner_text()
+    assert len(downloads)==warmed_downloads
     requests_before_export=len(downloads)
     page.locator("#export").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
@@ -260,6 +274,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     print("Head Spin: changed pixels",moving,"background delta",still)
     assert moving>140 and still<3
     # Missing model must leave a working, exportable spin on the device.
+    page.evaluate("async()=> (await import('/ffl-vision/v1/head_spin.mjs?mode=detect3')).releaseDetector()")
     page.route("**/selfie.tflite",lambda route: route.fulfill(status=503,body=""))
     page.locator('[data-look="3"]').click()
     spin_preview()
@@ -282,6 +297,10 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     print("Manual spin movement",sum(d>18 for d in changes[:260*180]))
     assert sum(d>18 for d in changes[:260*180])>140
     assert sum(changes[280*180:])/(40*180)<3
+    page.unroute("**/selfie.tflite")
+    page.locator("#retryDetector").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert "Both heads detected." in page.locator("#styleHint").inner_text()
     client.close()
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
