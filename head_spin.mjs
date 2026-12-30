@@ -39,8 +39,12 @@ function isolate(labels){
     alpha[p]=1;
   }
   const width=right-left+1,height=bottom-top+1;
+  // A side or back view may be almost all hair. Accept a substantial,
+  // head-shaped region even without a visible face, but not a narrow strip.
+  const hairOnly=face<pixels.length*.07;
+  if(hairOnly&&(height<36||width/height<.52||width/height>1.35||pixels.length<width*height*.5))return null;
   if(width/height<.35||width/height>1.65||pixels.length<width*height*.32||
-     left<1||right>=W-1||top<1||bottom>=H-1||face<pixels.length*.07)return null;
+     left<1||right>=W-1||top<1||bottom>=H-1)return null;
   // Close small internal holes from glasses and other accessories.
   const outside=new Uint8Array(W*H);
   let n=1;queue[0]=0;outside[0]=1;
@@ -57,65 +61,7 @@ function isolate(labels){
   return {alpha,x:(left+right+1)/2,y:(top+bottom+1)/2,width,height};
 }
 
-function layer(photo,shape){
-  const {alpha,x,y,width,height}=shape;
-  const mask=surface(W,H),g=mask.getContext('2d',{willReadFrequently:true});
-  const mat=g.createImageData(W,H);
-  for(let j=0;j<alpha.length;j++)mat.data[4*j+3]=255*alpha[j];
-  g.putImageData(mat,0,0);
-  const scale=photo.width/W;
-  const pad=4, sw=Math.ceil((width+pad*2)*scale),sh=Math.ceil((height+pad*2)*scale);
-  const head=surface(sw,sh), h=head.getContext('2d');
-  const dx=sw/2-x*scale,dy=sh/2-y*scale;
-  h.drawImage(photo,dx,dy);
-  h.globalCompositeOperation='destination-in';
-  h.filter='blur('+Math.max(1,scale*.55)+'px)';
-  h.drawImage(mask,dx,dy,photo.width,photo.height);
-  // Erase the original silhouette on the fixed plate. Diffuse nearby colors
-  // inward at mask resolution, leaving all pixels outside the patch intact.
-  g.drawImage(photo,0,0,W,H);
-  const patch=g.getImageData(0,0,W,H), rgb=patch.data;
-  const distance=new Int16Array(W*H);distance.fill(-1);
-  const q=new Int32Array(W*H);
-  let count=0;
-  for(let j=0;j<alpha.length;j++){
-    if(!alpha[j])continue;
-    const col=j%W;
-    for(let a=-2;a<=2;a++)for(let b=-2;b<=2;b++){
-      const k=j+a*W+b;
-      if(col+b>=0&&col+b<W&&k>=0&&k<alpha.length)distance[k]=-2;
-    }
-  }
-  for(let j=0;j<distance.length;j++){
-    if(distance[j]===-1){distance[j]=0;q[count++]=j;rgb[4*j+3]=0}
-  }
-  const steps=[-1,1,-W,W];
-  function neighbor(j,d){
-    return !(d===-1&&j%W===0||d===1&&j%W===W-1)&&j+d>=0&&j+d<W*H;
-  }
-  for(let i=0;i<count;i++){
-    const p=q[i];
-    for(const d of steps){
-      const j=p+d;
-      if(!neighbor(p,d)||distance[j]!==-2)continue;
-      distance[j]=distance[p]+1;q[count++]=j;
-      let r=0,b=0,green=0,num=0;
-      for(const step of steps){
-        const k=j+step;
-        if(!neighbor(j,step)||distance[k]<0||distance[k]>=distance[j])continue;
-        r+=rgb[k*4];green+=rgb[k*4+1];b+=rgb[k*4+2];num++;
-      }
-      rgb[j*4]=r/num;rgb[j*4+1]=green/num;rgb[j*4+2]=b/num;
-      rgb[j*4+3]=distance[j]===1?145:255;
-    }
-  }
-  g.putImageData(patch,0,0);
-  const plate=photo.getContext('2d');
-  plate.drawImage(mask,0,0,photo.width,photo.height);
-  return {head,photo,x:x*6,y:y*6,w:sw*6/scale,h:sh*6/scale};
-}
-
-export async function prepare(photos){
+export async function detectHeads(photos){
   const base=new URL('.',import.meta.url);
   const wasm=await FilesetResolver.forVisionTasks(new URL('wasm',base).href);
   const segmenter=await ImageSegmenter.createFromOptions(wasm,{
@@ -130,15 +76,9 @@ export async function prepare(photos){
       const result=segmenter.segment(sample);
       try{
         const mask=result.categoryMask;
-        if(!mask||mask.width!==W||mask.height!==H)return null;
-        const shape=isolate(mask.getAsUint8Array());
-        if(!shape)return null;
-        shapes.push(shape);
+        shapes.push(mask&&mask.width===W&&mask.height===H?isolate(mask.getAsUint8Array()):null);
       }finally{result.close()}
     }
-    const [a,b]=shapes;
-    if(Math.abs(a.x-b.x)>W*.25||Math.abs(a.y-b.y)>H*.22||
-       Math.max(a.width,b.width)>1.65*Math.min(a.width,b.width))return null;
-    return photos.map((photo,i)=>layer(photo,shapes[i]));
+    return shapes;
   }finally{segmenter.close()}
 }
