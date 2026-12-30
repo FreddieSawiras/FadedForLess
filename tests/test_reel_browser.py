@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert page.locator("#mix").is_visible()
     overflow=page.evaluate("""()=>[document.documentElement.scrollWidth,innerWidth,...Array.from(document.querySelectorAll('*')).filter(el=>el.getBoundingClientRect().right>innerWidth+1).map(el=>[el.tagName,el.id,el.className,el.getBoundingClientRect().right])]""")
     print(overflow)
+    page.locator("#align").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert 'unchanged' in page.locator("#status").inner_text()
     for look in range(4):
         page.locator(f'[data-look="{look}"]').click()
         page.wait_for_timeout(140)
@@ -62,13 +65,23 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert first[0]>160 and second[2]>160 and min(logo_frame)>5
     pcm=run("-i",path,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-")
     assert len(pcm)>3.6*96000 and max(pcm)>0
-    run("-i",path,"-map","0:v","-f","null","-")
+    run("-i",path,"-map","0:v","-fps_mode","passthrough","-f","null","-")
     page.locator("#remove").click()
     page.select_option("#quality","720")
     page.locator("#export").click()
     page.locator("#cancel").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     assert not page.locator("#download").is_visible()
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print(page.locator("#status").inner_text())
+    assert "Frame-by-frame" in page.locator("#status").inner_text()
+    with page.expect_download() as silent:
+        page.locator("#download").click()
+    silent_path=base/"silent.mp4"
+    silent.value.save_as(silent_path)
+    decoded=run("-i",silent_path,"-vf","scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
+    assert len(decoded)==120*3, len(decoded)
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
     browser.close()
