@@ -85,7 +85,11 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 .recipe span,.recipe small{font-size:12px;font-weight:400;color:var(--sub)}
 .recipe small{font-size:11px}
 .recipe[aria-pressed=true] small,.recipe.saved small{color:var(--mint)}
-#reel .recipe:last-child{grid-column:1/-1}
+#reel .recipes .looks{grid-template-columns:repeat(2,minmax(0,1fr))}
+#reel .recipes .upload span{white-space:normal}
+#reel #captionFields label{display:grid;gap:6px;margin-block:10px;font-size:14px;color:var(--sub)}
+#reel #captionFields textarea{width:100%;min-width:0;box-sizing:border-box;border:1px solid #525457;border-radius:10px;padding:10px;background:#161618;color:#fff;font:inherit;font-size:16px;resize:vertical}
+#reel #captionFields textarea:focus{outline:2px solid var(--mint)}
 #referenceBox summary{font-size:14px;color:var(--mint)}
 #referenceBox .upload,#forgetSound{margin-block:10px;width:100%}
 #refNote{padding-bottom:8px}
