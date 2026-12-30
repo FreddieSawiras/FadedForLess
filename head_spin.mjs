@@ -1,4 +1,4 @@
-// Two keyframes per edit, processed on the device. No tracking or face IDs.
+// Sample near the cut on the device. No tracking or face IDs.
 import {FilesetResolver, ImageSegmenter} from './vision_bundle.mjs';
 
 const W=180, H=320;
@@ -61,24 +61,57 @@ function isolate(labels){
   return {alpha,x:(left+right+1)/2,y:(top+bottom+1)/2,width,height};
 }
 
-export async function detectHeads(photos){
+// Share the model across edits, then free it when the editor goes idle.
+let loading, idle;
+export function releaseDetector(){
+  clearTimeout(idle);
+  const previous=loading;
+  loading=null;
+  previous?.then(model=>model.close(),()=>{});
+}
+
+async function openDetector(){
   const base=new URL('.',import.meta.url);
   const wasm=await FilesetResolver.forVisionTasks(new URL('wasm',base).href);
-  const segmenter=await ImageSegmenter.createFromOptions(wasm,{
+  return ImageSegmenter.createFromOptions(wasm,{
     baseOptions:{modelAssetPath:new URL('selfie.tflite',base).href,delegate:'CPU'},
     runningMode:'IMAGE',outputCategoryMask:true,outputConfidenceMasks:false
   });
+}
+
+function scan(model,photo,square){
+  // A second pass with side padding preserves portrait proportions when
+  // the model resizes a tall image to its square input.
+  const w=square?H:W, offset=(w-W)/2;
+  const sample=surface(w,H), ctx=sample.getContext('2d');
+  ctx.fillStyle='#777';ctx.fillRect(0,0,w,H);
+  ctx.drawImage(photo,offset,0,W,H);
+  const result=model.segment(sample);
   try{
-    const shapes=[];
-    for(const photo of photos){
-      const sample=surface(W,H);
-      sample.getContext('2d').drawImage(photo,0,0,W,H);
-      const result=segmenter.segment(sample);
-      try{
-        const mask=result.categoryMask;
-        shapes.push(mask&&mask.width===W&&mask.height===H?isolate(mask.getAsUint8Array()):null);
-      }finally{result.close()}
+    const mask=result.categoryMask;
+    if(!mask||mask.width!==w||mask.height!==H)return null;
+    const data=mask.getAsUint8Array();
+    if(!square)return isolate(data);
+    const cropped=new Uint8Array(W*H);
+    for(let y=0;y<H;y++){
+      const start=y*w+offset;
+      cropped.set(data.subarray(start,start+W),y*W);
     }
-    return shapes;
-  }finally{segmenter.close()}
+    return isolate(cropped);
+  }finally{result.close()}
+}
+
+export async function detectHeads(photos,retrySquare=true){
+  const task=loading??=openDetector();
+  try{
+    const model=await task;
+    if(loading!==task)throw new Error('Detector closed');
+    clearTimeout(idle);
+    idle=setTimeout(releaseDetector,180000);
+    return photos.map(photo=>scan(model,photo,false)||
+      (retrySquare?scan(model,photo,true):null));
+  }catch(error){
+    if(loading===task)releaseDetector();
+    throw error;
+  }
 }
