@@ -1,5 +1,6 @@
 """Build and serve the local-only Head Spin dependencies (MediaPipe, Apache 2.0)."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 import hashlib
@@ -32,8 +33,10 @@ def download(url, expected):
 
 
 def install():
-    runtime = download(RUNTIME, "343736570f433c0100ffc360dbe70f09cc502a5fc573f5cd95954692edc9cfde")
-    model = download(MODEL, "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runtime_task = pool.submit(download, RUNTIME, "343736570f433c0100ffc360dbe70f09cc502a5fc573f5cd95954692edc9cfde")
+        model = download(MODEL, "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0")
+        runtime = runtime_task.result()
     (DEST / "wasm").mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(runtime), mode="r:gz") as package:
         for name in FILES:
@@ -72,7 +75,7 @@ def ensure_installed():
         try:
             install()
         except (OSError, ValueError, KeyError, tarfile.TarError):
-            _retry_at = time.monotonic() + 120
+            _retry_at = time.monotonic() + 10
             return False
         _ready = True
         return True

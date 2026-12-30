@@ -21,6 +21,7 @@ export default function mount({parentElement, data}) {
    <div class="transport"><button id="play" disabled>Play</button><input type="range" id="position" aria-label="Scrub reel" min="0" max="1" step=".01" value="0" disabled><output id="clock">0:00</output></div>
   </div>
   <div class="tools">
+   <button id="skipModel" hidden>Position heads myself</button>
    <fieldset id="settings">
     <div class="uploads">${upload('before','Before','video')}${upload('after','After','video')}</div>
     <div id="sequence" hidden></div>
@@ -38,7 +39,20 @@ export default function mount({parentElement, data}) {
     </div>
     <div class="pair auto"><button id="director" disabled>Auto Cut</button><button id="undoCut" hidden>Undo cut</button></div>
     <div class="looks">${styleButtons(0,4)}${styleButtons(8,9)}</div>
-    <p id="styleHint"></p>
+    <p id="styleHint" role="status"></p>
+    <details hidden id="spinEditor">
+      <summary>Adjust Head Spin</summary>
+      <button id="retryDetector" hidden>Retry automatic cutout</button>
+      <p>Drag each oval over the head. Slide to resize, then preview.</p>
+      <div class="spinPair">
+        ${['Before','After'].map((name,i)=>`<div>
+          <b>${name}</b>
+          <canvas width="360" height="640" id="guide${i}" tabindex="0" aria-label="${name} head position. Use arrow keys to move."></canvas>
+          <input id="radius${i}" type="range" min="10" max="90" step="1" aria-label="${name} head size">
+          <button id="reset${i}">Reset</button>
+        </div>`).join('')}
+      </div>
+    </details>
     <button id="preview" disabled>Preview transition</button>
     <details><summary>Classic transitions &amp; timing</summary>
      <div class="looks">${styleButtons(4,8)}</div>
@@ -85,7 +99,7 @@ export default function mount({parentElement, data}) {
    for(const c of shots())for(const f of fields)c[f]=read(c,f);
  }
  function listClips(){
-   spin=null;
+   spin=null;$('#spinEditor').hidden=true;describe();
    layout();
    const list=$('#sequence'), editors=$('#editClips');
    list.replaceChildren();editors.replaceChildren();list.hidden=!shots().length;
@@ -159,7 +173,8 @@ export default function mount({parentElement, data}) {
    v.pause();URL.revokeObjectURL(v.src);v.removeAttribute('src');v.load();
  }
  function invalidate(){
-   if(spin&&spin.key!==spinKey())spin=null;
+   if(spin&&spin.key!==spinKey()){spin=null;describe()}
+   if(!spin)$('#spinEditor').hidden=true;
    if(result)URL.revokeObjectURL(result);
    result=null;$('#download').hidden=true;$('#download').removeAttribute('href');
  }
@@ -442,44 +457,222 @@ export default function mount({parentElement, data}) {
    look=n;describe();invalidate();
    all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.look===n)));
  }
+ function makeSpinLayer(source,shape){
+  // Use the same compositing path even when the model is unavailable.
+  // Patch a copy so dragging a guide never erases the original keyframe.
+  const W=180,H=320;
+  function surface(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
+  const photo=surface(source.width,source.height);
+  photo.getContext('2d').drawImage(source,0,0);
+  const {alpha,x,y,width,height}=shape;
+  const mask=surface(W,H),g=mask.getContext('2d',{willReadFrequently:true});
+  const mat=g.createImageData(W,H);
+  for(let j=0;j<alpha.length;j++)mat.data[4*j+3]=255*alpha[j];
+  g.putImageData(mat,0,0);
+  const scale=photo.width/W;
+  const pad=4, sw=Math.ceil((width+pad*2)*scale),sh=Math.ceil((height+pad*2)*scale);
+  const head=surface(sw,sh), h=head.getContext('2d');
+  const dx=sw/2-x*scale,dy=sh/2-y*scale;
+  h.drawImage(photo,dx,dy);
+  h.globalCompositeOperation='destination-in';
+  h.filter='blur('+Math.max(1,scale*.55)+'px)';
+  h.drawImage(mask,dx,dy,photo.width,photo.height);
+  // Erase the original silhouette on the fixed plate. Diffuse nearby colors
+  // inward at mask resolution, leaving all pixels outside the patch intact.
+  g.drawImage(photo,0,0,W,H);
+  const patch=g.getImageData(0,0,W,H), rgb=patch.data;
+  const distance=new Int16Array(W*H);distance.fill(-1);
+  const q=new Int32Array(W*H);
+  let count=0;
+  for(let j=0;j<alpha.length;j++){
+    if(!alpha[j])continue;
+    const col=j%W;
+    for(let a=-2;a<=2;a++)for(let b=-2;b<=2;b++){
+      const k=j+a*W+b;
+      if(col+b>=0&&col+b<W&&k>=0&&k<alpha.length)distance[k]=-2;
+    }
+  }
+  for(let j=0;j<distance.length;j++){
+    if(distance[j]===-1){distance[j]=0;q[count++]=j;rgb[4*j+3]=0}
+  }
+  const steps=[-1,1,-W,W];
+  function neighbor(j,d){
+    return !(d===-1&&j%W===0||d===1&&j%W===W-1)&&j+d>=0&&j+d<W*H;
+  }
+  for(let i=0;i<count;i++){
+    const p=q[i];
+    for(const d of steps){
+      const j=p+d;
+      if(!neighbor(p,d)||distance[j]!==-2)continue;
+      distance[j]=distance[p]+1;q[count++]=j;
+      let r=0,b=0,green=0,num=0;
+      for(const step of steps){
+        const k=j+step;
+        if(!neighbor(j,step)||distance[k]<0||distance[k]>=distance[j])continue;
+        r+=rgb[k*4];green+=rgb[k*4+1];b+=rgb[k*4+2];num++;
+      }
+      rgb[j*4]=r/num;rgb[j*4+1]=green/num;rgb[j*4+2]=b/num;
+      rgb[j*4+3]=distance[j]===1?145:255;
+    }
+  }
+  g.putImageData(patch,0,0);
+  const plate=photo.getContext('2d');
+  plate.drawImage(mask,0,0,photo.width,photo.height);
+  return {head,photo,x:x*6,y:y*6,w:sw*6/scale,h:sh*6/scale};
+}
+
+ function ovalShape({x,y,r}){
+   const ry=r*1.23,alpha=new Uint8Array(180*320);
+   for(let row=0;row<320;row++){
+     const dy=(row+.5-y)/ry;
+     if(Math.abs(dy)>=1)continue;
+     const half=r*Math.sqrt(1-dy*dy);
+     const start=clamp(Math.round(x-half),0,180),stop=clamp(Math.round(x+half),0,180);
+     alpha.fill(1,row*180+start,row*180+stop);
+   }
+   return {alpha,x,y,width:2*r,height:2*ry};
+ }
+ function defaultGuide(shape){
+   return shape?{x:shape.x,y:shape.y,r:clamp(Math.round(Math.max(shape.width/2,shape.height/2.46)),10,90)}:
+     {x:90,y:128,r:51};
+ }
+ function showGuide(i){
+   const {x,y,r}=spin.guides[i], pane=$('#guide'+i),g=pane.getContext('2d');
+   g.drawImage(spin.photos[i],0,0,360,640);
+   g.beginPath();g.ellipse(2*x,2*y,2*r,2.46*r,0,0,2*Math.PI);
+   g.lineWidth=7;g.strokeStyle='#1119';g.stroke();
+   g.lineWidth=3;g.strokeStyle='#aff8d5';g.stroke();
+   $('#radius'+i).value=r;
+   $('#reset'+i).textContent=spin.detected[i]?'Use auto':'Reset';
+ }
+ function changeGuide(i,reset=false){
+   if(!spin||pending||exporting)return;
+   stop();invalidate();
+   const detected=spin.detected[i];
+   if(reset)spin.guides[i]=defaultGuide(detected);
+   const shape=reset&&detected?detected:ovalShape(spin.guides[i]);
+   spin.layers[i]=makeSpinLayer(spin.photos[i],shape);
+   showGuide(i);paint(cursor);
+   status('Position updated. Preview the spin before saving.');
+ }
+ for(let i=0;i<2;i++){
+   const pane=$('#guide'+i);
+   function point(e){
+     const rect=pane.getBoundingClientRect();
+     const p=spin.guides[i];
+     p.x=clamp(180*(e.clientX-rect.left)/rect.width,0,180);
+     p.y=clamp(320*(e.clientY-rect.top)/rect.height,0,320);
+     showGuide(i);
+   }
+   pane.onpointerdown=e=>{
+     if(!spin||pending||exporting||!e.isPrimary)return;
+     stop();pane.setPointerCapture(e.pointerId);point(e);
+   };
+   pane.onpointermove=e=>{
+     if(spin&&pane.hasPointerCapture(e.pointerId))point(e);
+   };
+   pane.onlostpointercapture=()=>changeGuide(i);
+   pane.onkeydown=e=>{
+     if(!spin||pending||exporting||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;
+     e.preventDefault();
+     const p=spin.guides[i];
+     p.x=clamp(p.x+(e.key==='ArrowRight'?2:e.key==='ArrowLeft'?-2:0),0,180);
+     p.y=clamp(p.y+(e.key==='ArrowDown'?2:e.key==='ArrowUp'?-2:0),0,320);
+     changeGuide(i);
+   };
+   $('#radius'+i).oninput=e=>{
+     if(!spin||pending||exporting)return;
+     spin.guides[i].r=Number(e.target.value);showGuide(i);
+   };
+   $('#radius'+i).onchange=()=>changeGuide(i);
+   $('#reset'+i).onclick=()=>changeGuide(i,true);
+ }
+ let importAttempt=0;
+ async function loadSpinDetector(){
+   const url=new URL('/ffl-vision/v1/head_spin.mjs?mode=detect3',location.origin);
+   if(importAttempt)url.searchParams.set('retry',importAttempt);
+   try{return await import(url.href)}
+   catch(error){importAttempt++;throw error}
+ }
+ $('#retryDetector').onclick=()=>{
+   if(!ready()||exporting||look!==8)return;
+   stop();spin=null;invalidate();$('#preview').click();
+ };
+ async function spinPhoto(i,factor){
+   const c=main(i);
+   const t=clamp(cut()+(i?1:-1)*spinHalf()*factor,c.start+.01,c.stop-.01);
+   await seek(i,t);
+   const photo=document.createElement('canvas');photo.width=W;photo.height=H;
+   frame(i,t,1,0,1,0,photo.getContext('2d',{alpha:false}));
+   return photo;
+ }
  async function prepareSpin(){
    if(look!==8||spin?.key===spinKey())return;
-   const key=spinKey();
+   const key=spinKey(), hint=$('#styleHint'),skip=$('#skipModel');
    pending=true;controls();
-   status('Preparing Head Spin on this device…');
-   let timeout;
+   hint.textContent='Loading the head detector on this device…';
+   status('Loading Head Spin…');
+   let timeout,skipped=false,nearby=false,reason='';
+   const stopped=()=>disposed||(exporting&&canceled);
    try{
-     const shots=await Promise.all([0,1].map(async i=>{
-       const t=cut()+(i?1:-1)*spinHalf()*.87;
-       await seek(i,t);
-       const c=document.createElement('canvas');c.width=W;c.height=H;
-       frame(i,t,1,0,1,0,c.getContext('2d',{alpha:false}));
-       return c;
-     }));
-     if(disposed||exporting&&canceled)return;
-     const work=import(new URL('/ffl-vision/v1/head_spin.mjs',location.origin).href)
-       .then(m=>m.prepare(shots));
-     const layers=await Promise.race([work,new Promise((_,reject)=>{
-       timeout=setTimeout(()=>reject(Error('Local segmentation timed out')),45000);
-     })]);
-     if(disposed||exporting&&canceled)return;
-     if(layers){
-       spin={key,layers};
-       status('Head Spin ready.');
-     }else{
-       selectLook(3);
-       $('#styleHint').textContent='Using Match cut. Try two shots with one fully visible head at a similar angle and size.';
-       status('Could not isolate both heads reliably.');
+     const photos=await Promise.all([0,1].map(i=>spinPhoto(i,.87)));
+     if(stopped())return;
+     const detected=[null,null];
+     try{
+       const manual=new Promise(resolve=>{
+         skip.hidden=false;
+         skip.onclick=()=>{skipped=true;reason='Manual positioning selected.';resolve(null)};
+         timeout=setTimeout(()=>{skipped=true;reason='Detector loading timed out.';resolve(null)},40000);
+       });
+       const work=loadSpinDetector().then(async detector=>{
+         if(skipped||stopped())return null;
+         return {detector,shapes:await detector.detectHeads(photos)};
+       });
+       const first=await Promise.race([work,manual]);
+       clearTimeout(timeout);
+       if(first&&!skipped&&!stopped()){
+         [detected[0],detected[1]]=first.shapes;
+         // Search only the missing side within its selected clip. Keep the
+         // first good frame and mask together without shifting the beat.
+         for(const factor of [.38,1.4,2.1,2.9]){
+           const missing=[0,1].filter(i=>!detected[i]);
+           if(!missing.length||skipped||stopped())break;
+           status('Checking nearby frames…');
+           hint.textContent='Looking for a clearer angle near the cut…';
+           const alternatives=await Promise.all(missing.map(i=>spinPhoto(i,factor)));
+           if(skipped||stopped())break;
+           const shapes=await first.detector.detectHeads(alternatives,false);
+           missing.forEach((i,j)=>{
+             if(shapes[j]){
+               photos[i].width=0;
+               photos[i]=alternatives[j];detected[i]=shapes[j];nearby=true;
+             }else alternatives[j].width=0;
+           });
+         }
+       }
+     }catch(err){
+       reason=/webgl|gl context/i.test(err.message)?
+         'Auto detection is unavailable. Check browser graphics support.':
+         'The head detector is unavailable. Try loading it again.';
+       console.warn('Using manual Head Spin:',err.message);
      }
-   }catch(err){
-     if(!disposed&&!(exporting&&canceled)){
-       console.warn('Head Spin unavailable:',err.message);
-       selectLook(3);
-       $('#styleHint').textContent='Using Match cut. The local model could not start. Check your connection and browser support.';
-       status('Head Spin unavailable on this device.');
-     }
+     if(stopped())return;
+     $('#retryDetector').hidden=!reason;
+     if(!reason&&detected.includes(null))reason='Couldn’t isolate '+(!detected[0]&&!detected[1]?'either head':!detected[0]?'the Before head':'the After head')+' across nearby frames.';
+     const guides=detected.map(defaultGuide);
+     if(!detected[0]&&detected[1])guides[0]={...guides[1]};
+     if(!detected[1]&&detected[0])guides[1]={...guides[0]};
+     const layers=photos.map((photo,i)=>makeSpinLayer(photo,detected[i]||ovalShape(guides[i])));
+     spin={key,photos,detected,guides,layers};
+     const manual=detected.includes(null);
+     const editor=$('#spinEditor');
+     editor.hidden=false;editor.open=manual;
+     showGuide(0);showGuide(1);
+     hint.textContent=manual?reason+' Head Spin is using an oval cutout. Adjust it below if needed.':
+       (nearby?'Both heads detected using nearby frames.':'Both heads detected.')+' You can fine-tune either cutout below.';
+     status(manual?'Head Spin ready with manual positioning.':'Head Spin ready.');
    }finally{
-     clearTimeout(timeout);pending=false;controls();
+     clearTimeout(timeout);skip.hidden=true;skip.onclick=null;pending=false;controls();
    }
  }
  function headSpin(t,k){
@@ -798,7 +991,7 @@ export default function mount({parentElement, data}) {
  $('#remove').onclick=()=>{stop();invalidate();resetSong();update();hint()};
  $('#settings').addEventListener('input',e=>{
    const el=e.target;
-   if(!el.matches('input[type=range], #quality'))return;
+   if(el.closest('#spinEditor')||!el.matches('input[type=range], #quality'))return;
    if(el.id!=='quality'&&el.id!=='volume')$('#undoCut').hidden=true;
    invalidate();const m=el.id.match(/^(in|len|zoom|x|y)(\d+)$/);
    const c=m&&shots().find(item=>item.key===+m[2]);
@@ -969,7 +1162,7 @@ export default function mount({parentElement, data}) {
      return new Blob(parts,{type:mime.split(';')[0]});
    }finally{stream.getTracks().forEach(t=>t.stop())}
  }
- $('#cancel').onclick=()=>{canceled=true;stop()};
+ $('#cancel').onclick=()=>{canceled=true;$('#skipModel').onclick?.();stop()};
  function visibility(){if(exporting&&document.hidden)$('#cancel').click();else if(document.hidden&&playing)stop()}
  document.addEventListener('visibilitychange',visibility);
  $('#export').onclick=async()=>{
