@@ -2,6 +2,22 @@
 export default function mount({parentElement, data}) {
  const root=parentElement.querySelector('#reel');
  if(root.dispose) return root.dispose;
+ // Keep a stable cleanup handle for the host across successive projects.
+ const temporary=new Map();
+ let cleanup;
+ function restart(){
+   cleanup?.();
+   cleanup=edit(root,data,temporary,restart);
+ }
+ restart();
+ root.dispose=()=>{
+   if(!cleanup)return;
+   cleanup();cleanup=null;temporary.clear();delete root.dispose;
+ };
+ return root.dispose;
+}
+
+function edit(root,data,temporary,restart){
  const $=s=>root.querySelector(s);
  const all=s=>Array.from(root.querySelectorAll(s));
  const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -110,6 +126,14 @@ export default function mount({parentElement, data}) {
    <progress id="progress" max="1" value="0" hidden></progress>
    <div id="status" role="status">Add at least one Before and one After clip. Original camera sound is muted.</div>
    <a id="download" hidden>Save reel</a>
+   <details id="newEdit" hidden>
+     <summary>Reset for next video</summary>
+     <p id="resetHint">Finish downloading first. Reset clears this edit and its preview. Your downloaded videos and saved preset sounds stay.</p>
+     <div class="pair">
+       <button type="button" id="keepEditing">Keep editing</button>
+       <button type="button" id="resetReel" aria-describedby="resetHint">Start new edit</button>
+     </div>
+   </details>
   </div>
  </div>`;
  const canvas=$('#frame'), ctx=canvas.getContext('2d',{alpha:false});
@@ -209,12 +233,15 @@ export default function mount({parentElement, data}) {
    $('#settings').disabled=pending||exporting;
    for(const id of ['play','preview','export','position','align','director'])$('#'+id).disabled=!ready()||exporting;
    $('#cancel').hidden=$('#progress').hidden=!exporting;
+   $('#newEdit').hidden=pending||exporting||(!shots().length&&!audio);
+   if($('#newEdit').hidden)$('#newEdit').open=false;
  }
  function release(v){
    if(!v)return;
    v.pause();URL.revokeObjectURL(v.src);v.removeAttribute('src');v.load();
  }
  function invalidate(){
+   $('#newEdit').open=false;
    if(spin&&spin.key!==spinKey()){spin=null;describe()}
    if(!spin)$('#spinEditor').hidden=true;
    if(result)URL.revokeObjectURL(result);
@@ -227,8 +254,22 @@ export default function mount({parentElement, data}) {
    heldKey='';
    $('#play').textContent='Play';
  }
- root.dispose=()=>{
-   document.removeEventListener('visibilitychange',visibility);disposed=canceled=true;spin=null;stop();shots().forEach(c=>release(c.v));invalidate();ac?.close();delete root.dispose;
+ function disposeEdit(){
+   document.removeEventListener('visibilitychange',visibility);
+   logo.onload=logo.onerror=null;
+   disposed=canceled=true;spin=null;stop();
+   shots().forEach(c=>release(c.v));invalidate();ac?.close();
+ }
+ $('#keepEditing').onclick=()=>{
+   $('#newEdit').open=false;
+   $('#newEdit summary').focus();
+ };
+ $('#resetReel').onclick=()=>{
+   if(pending||exporting||disposed)return;
+   restart();
+   const uploads=root.querySelector('.uploads');
+   uploads.querySelector('#before').focus({preventScroll:true});
+   uploads.scrollIntoView({block:'center'});
  };
  const time=t=>Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
  function tick(t){
@@ -307,7 +348,7 @@ export default function mount({parentElement, data}) {
  }
  // Keep only decoded audio plus the detected cue, never the reference video.
  // IndexedDB is local to this browser. Load PCM only for the chosen preset.
- const saved=new Set(), temporary=new Map();
+ const saved=new Set();
  async function library(action,key,value){
    const db=await new Promise((resolve,reject)=>{
      const req=indexedDB.open('ffl-reel-sounds',1);
@@ -1565,5 +1606,5 @@ export default function mount({parentElement, data}) {
  logo.onerror=()=>status('Could not load the FFL mark. Reload before exporting.');
  logo.src=data.logo;
  update();paint(0);
- return root.dispose;
+ return disposeEdit;
 }
