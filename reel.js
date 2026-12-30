@@ -10,6 +10,8 @@ export default function mount({parentElement, data}) {
  const fps=30, outro=1.6;
  const range=(name,label,min,max,value,step=.01)=>`<label class="control">${label}<output id="${name}Val"></output>
    <input type="range" id="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+ const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn'];
+ const styleButtons=(lo,hi)=>styles.slice(lo,hi).map((name,j)=>`<button data-look="${lo+j}" aria-pressed="${lo+j===0}">${name}</button>`).join('');
  const upload=(id,label,type)=>`<label class="upload"><b>${label}</b><span id="${id}Name">Choose ${type}</span><input id="${id}" type="file" accept="${type}/*"></label>`;
  root.innerHTML=`
  <div class="heading"><h2>Reel Studio</h2><span>9:16 &nbsp; / &nbsp; 30 fps</span></div>
@@ -24,17 +26,25 @@ export default function mount({parentElement, data}) {
     <div id="audioBox">${upload('song','Soundtrack · optional','audio')}
      <div id="mix" hidden>
       <canvas id="wave" width="900" height="88" aria-label="Audio waveform with reveal marker"></canvas>
+      <label class="quality">Sound FX<select id="fx">
+       <option value="auto">Follow style</option><option value="clean">Original</option>
+       <option value="tape">Tape slowdown</option><option value="rise">Reverse swell</option>
+       <option value="room">Club reverb</option></select></label>
       ${range('start','Track start',0,1,0)}
       <div class="pair"><button id="sync">Find a beat</button><button id="remove">Remove audio</button></div>
       ${range('volume','Volume',0,100,85,1)}
      </div>
     </div>
-    <h3>Reveal</h3>
-    <div class="looks">${['Snap zoom','Whip pan','Split slide','Film burn'].map((s,i)=>`<button data-look="${i}" aria-pressed="${i===0}">${s}</button>`).join('')}</div>
-    ${range('pace','Transition length',.3,1.2,.7,.05)}
+    <div class="pair auto"><button id="director" disabled>Auto Cut</button><button id="undoCut" hidden>Undo cut</button></div>
+    <div class="looks">${styleButtons(0,4)}</div>
+    <p id="styleHint"></p>
     <button id="preview" disabled>Preview transition</button>
-    <div class="pair"><button id="align" disabled>Match framing</button><button id="undoAlign" hidden>Undo match</button></div>
+    <details><summary>Classic transitions &amp; timing</summary>
+     <div class="looks">${styleButtons(4,8)}</div>
+     ${range('pace','Transition length',.3,1.2,.7,.05)}
+    </details>
     <details><summary>Trim &amp; frame</summary>
+    <div class="pair"><button id="align" disabled>Match framing</button><button id="undoAlign" hidden>Undo match</button></div>
      ${['Before','After'].map((name,i)=>`<section><h3>${name} <button data-view="${i}">View clip</button></h3>
        ${range('in'+i,'Start',0,1,0)}${range('len'+i,'Length',.5,12,i?5:3)}
        ${range('zoom'+i,'Zoom',100,220,100,1)}
@@ -55,13 +65,25 @@ export default function mount({parentElement, data}) {
  const clips=[null,null], logo=new Image();
  const cut=()=>val('len0'), end=()=>cut()+val('len1'), length=()=>end()+outro;
  let look=0, audio=null, ac=null, sound=null, result=null, pending=false, disposed=false;
- let finishLive=null;
+ let finishLive=null, heldKey='';
+ const held=document.createElement('canvas'), trail=document.createElement('canvas');
+ trail.width=270;trail.height=480;
+ const descriptions=[
+   'Slow opening, then a speed ramp through the reveal.',
+   'Frame skips and torn scan lines lock back into focus.',
+   'A moving wash of club lights with a soft echo.',
+   'A tight, clean blend for clips from the same angle.'
+ ];
+ function describe(){
+   $('#styleHint').textContent=descriptions[look]||styles[look]+' · Original timing';
+ }
+ describe();
  let playing=false, exporting=false, canceled=false, generation=0, cursor=0, raf=0, logoOK=false;
  const status=t=>$('#status').textContent=t;
  const ready=()=>!!(clips[0]&&clips[1]&&logoOK&&!pending);
  function controls(){
    $('#settings').disabled=pending||exporting;
-   for(const id of ['play','preview','export','position','align'])$('#'+id).disabled=!ready()||exporting;
+   for(const id of ['play','preview','export','position','align','director'])$('#'+id).disabled=!ready()||exporting;
    $('#cancel').hidden=$('#progress').hidden=!exporting;
  }
  function release(v){
@@ -76,6 +98,7 @@ export default function mount({parentElement, data}) {
    generation++;playing=false;cancelAnimationFrame(raf);finishLive?.();finishLive=null;
    clips.forEach(v=>v?.pause());
    if(sound){sound.stop();sound.disconnect();sound=null}
+   heldKey='';
    $('#play').textContent='Play';
  }
  root.dispose=()=>{
@@ -126,7 +149,7 @@ export default function mount({parentElement, data}) {
    if(file.size>60000000)throw Error('Choose a shorter audio file under 60 MB.');
    const decoded=await context().decodeAudioData(await file.arrayBuffer());
    if(decoded.duration<.5)throw Error('Choose a longer audio file.');
-   audio=decoded;$('#mix').hidden=false;
+   mixCache=null;audio=decoded;$('#mix').hidden=false;
    $('#start').max=Math.max(0,audio.duration-.1);$('#start').value=0;
    sync();
  }
@@ -158,11 +181,11 @@ export default function mount({parentElement, data}) {
    }
    g.fillStyle='white';g.fillRect(marker,0,3,88);
  }
- function resetSong(){audio=null;$('#mix').hidden=true;$('#songName').textContent='Choose audio'}
+ function resetSong(){mixCache=null;$('#undoCut').hidden=true;audio=null;$('#mix').hidden=true;$('#songName').textContent='Choose audio'}
  for(const [i,id] of ['before','after','song'].entries()){
    $('#'+id).onchange=async e=>{
      const file=e.target.files[0];if(!file)return;
-     e.target.value='';stop();invalidate();pending=true;controls();status('Reading '+file.name+'…');
+     e.target.value='';$('#undoCut').hidden=true;stop();invalidate();pending=true;controls();status('Reading '+file.name+'…');
      try{
        if(i<2)await loadClip(file,i);else await loadSong(file);
        if(disposed)return;
@@ -233,14 +256,84 @@ export default function mount({parentElement, data}) {
    stop();pending=true;controls();status('Comparing frames…');
    let matched=false;
    try{
-     await Promise.all([seek(0,cut()-.04),seek(1,cut()+.04)]);
+     await Promise.all([seek(0,cut()),seek(1,cut())]);
      if(disposed)return;
      matched=matchFraming();
-     if(matched)invalidate();
+     if(matched){invalidate();$('#undoCut').hidden=true}
      status(matched?'After clip reframed. Check the reveal or undo the match.':'No clear improvement found. Framing left unchanged.');
    }catch(e){status(e.message)}
    finally{pending=false;update()}
    if(matched)$('#preview').click();else scrub(cursor);
+ };
+ // Compare small samples from each clip instead of uploading customer video.
+ // Keep the duration and the beat fixed; move only the selected source windows.
+ const cutFields=['in0','in1','zoom1','x1','y1','start'];
+ function restoreCut(previous){
+   cutFields.forEach((key,i)=>$('#'+key).value=previous[i]);
+   $('#undoCut').hidden=true;$('#undoAlign').hidden=true;
+   invalidate();
+ }
+ async function candidates(i){
+   const max=Number($('#in'+i).max);
+   const starts=new Set([val('in'+i)]);
+   for(let n=0;n<7;n++)starts.add(Math.floor(max*100*n/6)/100);
+   const out=[],anchor=motion(i,cut()).position;
+   for(const start of starts){
+     if(disposed)throw Error('Editor closed.');
+     await seekAt(clips[i],clamp(start+anchor,0,clips[i].duration-.002));
+     const edge=edges(i).edge, vector=[];
+     let energy=0;
+     for(let y=20;y<102;y+=2)for(let x=10;x<62;x+=2){
+       const j=y*72+x;
+       const v=(edge[j]+edge[j+1]+edge[j+72]+edge[j+73])*.25;
+       vector.push(v);energy+=v*v;
+     }
+     out.push({start,vector,norm:Math.sqrt(energy)});
+   }
+   return out;
+ }
+ function similarity(a,b){
+   if(Math.min(a.norm,b.norm)<100)return 0;
+   let dot=0;
+   for(let j=0;j<a.vector.length;j++)dot+=a.vector[j]*b.vector[j];
+   return dot/(a.norm*b.norm);
+ }
+ $('#director').onclick=async()=>{
+   if(!ready()||exporting)return;
+   stop();pending=true;controls();
+   const previous=cutFields.map(val);
+   $('#undoAlign').hidden=true;
+   status('Looking for matching angles…');
+   let changed=false;
+   try{
+     const [left,right]=await Promise.all([candidates(0),candidates(1)]);
+     if(disposed)return;
+     let score=Math.max(.48,similarity(left[0],right[0])+.045);
+     let pair=null;
+     for(const a of left)for(const b of right){
+       const value=similarity(a,b);
+       if(value>score){score=value;pair=[a.start,b.start]}
+     }
+     if(pair)pair.forEach((value,i)=>$('#in'+i).value=value);
+     await Promise.all([seek(0,cut()),seek(1,cut())]);
+     if(disposed)return;
+     const aligned=matchFraming();
+     $('#undoAlign').hidden=true;
+     const synced=audio&&sync();
+     changed=cutFields.some((key,i)=>val(key)!==previous[i]);
+     if(changed){
+       invalidate();
+       $('#undoCut').hidden=false;
+       $('#undoCut').onclick=()=>{
+         stop();restoreCut(previous);update();hint();$('#preview').click();
+       };
+     }
+     const changes=[pair&&'Matched angles',aligned&&'Adjusted framing',synced&&'Beat matched'].filter(Boolean);
+     status(changes.join(' · ')||'No stronger match found. Kept your current edit.');
+   }catch(err){
+     restoreCut(previous);status(err.message);
+   }finally{pending=false;update()}
+   if(!disposed)$('#preview').click();
  };
  // Normalized portrait coordinates shared by preview and full resolution render.
  const W=1080,H=1920;
@@ -273,6 +366,76 @@ export default function mount({parentElement, data}) {
    ctx.save();ctx.globalAlpha=smooth((u-.22)/.4);ctx.fillStyle='#fff';ctx.textAlign='center';
    ctx.font='bold 50px Arial, sans-serif';ctx.fillText('FADEDFORLESS',540,1260+35*(1-p));ctx.restore();
  }
+ // Both videos run across the join. Integrate an eased rate curve so speed
+ // changes never move the beat, shorten the timeline or leave a frozen edge.
+ function overlap(){
+   if(look>=4)return 0;
+   return Math.min(val('pace')*(look===3 ? .09 : .19),cut()*.16,val('len1')*.16);
+ }
+ function motion(i,t){
+   const len=val('len'+i), pad=overlap(), start=i?cut()-pad:0;
+   const u=clamp((t-start)/(len+pad)), x=i?1-u:u;
+   const amount=[.46,.30,.38,.10][look]||0;
+   const pos=x-amount*x*(1-x*x);
+   return {position:len*(i?1-pos:pos),rate:(1-amount+3*amount*x*x)*len/(len+pad),
+           active:t>=start&&t<start+len+pad};
+ }
+ function reveal(t,k){
+   const dt=t-cut(), side=Number(dt>=0), amount=1-smooth(Math.abs(k));
+   const mix=smooth(.5+.5*dt/overlap());
+   // Draw only the full-opacity source outside the short overlap.
+   function blend(zoom,dx=0,angle=0){
+     if(mix<1)frame(0,t,zoom,dx,1,angle);
+     if(mix>0)frame(1,t,zoom,dx,mix,angle);
+   }
+   if(look===0){
+     const push=amount**2;
+     blend(1+.31*push,-k*push*100,.028*push*k);
+     // Trailing exposures converge at the center instead of a hard zoom jump.
+     if(push>.02){
+       trail.getContext('2d').drawImage(canvas,0,0,270,480);
+       ctx.save();ctx.globalAlpha=.105*push;
+       for(let j=1;j<=4;j++){
+         const spread=.023*j*push;
+         ctx.drawImage(trail,-spread*W,-spread*H,W*(1+2*spread),H*(1+2*spread));
+       }
+       ctx.restore();
+     }
+   }else if(look===1){
+     // Hold short groups of frames while the underlying source keeps running.
+     const key=String(Math.floor(dt*12));
+     if(Math.abs(k)<.83){
+       if(key!==heldKey||held.width!==canvas.width){
+         if(held.width!==canvas.width){held.width=canvas.width;held.height=canvas.height}
+         frame(side,t,1+.11*amount);
+         held.getContext('2d').drawImage(canvas,0,0);
+         heldKey=key;
+       }
+       ctx.drawImage(held,0,0,W,H);
+       const n=Math.floor(dt*24);
+       for(let j=0;j<9;j++){
+         const y=((j*251+n*149+H*10)%H),h=18+(j*37)%122;
+         const dx=Math.sin(n*21+j*73)*amount*106;
+         ctx.save();ctx.beginPath();ctx.rect(0,y,W,h);ctx.clip();
+         ctx.drawImage(held,dx,y*.01-10,W,H+20);
+         ctx.globalCompositeOperation='screen';ctx.globalAlpha=.22*amount;
+         ctx.fillStyle=j%2?'#00e9fa':'#ff0068';ctx.fillRect(0,y,W,h);
+         ctx.restore();
+       }
+     }else{heldKey='';frame(side,t,1+.11*amount)}
+   }else if(look===2){
+     blend(1+.16*amount,Math.sin(Math.PI*k)*amount*62,.035*amount*k);
+     ctx.save();ctx.globalCompositeOperation='screen';
+     for(const dir of [-1,1]){
+       const x=W*(.5+dir*.84*k),y=H*(.5+dir*.23);
+       const g=ctx.createRadialGradient(x,y,0,x,y,1050);
+       g.addColorStop(0,dir<0?'#9062ff':'#00e3ed');
+       g.addColorStop(1,dir<0?'#fe267a00':'#0043ff00');
+       ctx.globalAlpha=.56*amount;ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+     }
+     ctx.restore();
+   }else blend(1+.025*amount);
+ }
  function paint(t){
    ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
@@ -283,10 +446,11 @@ export default function mount({parentElement, data}) {
    const i=Number(t>=cut()), half=Math.min(val('pace')/2,cut()*.88,val('len1')*.88);
    const k=(t-cut())/half, power=(1-clamp(Math.abs(k)))**2;
    if(!power)frame(i,t);
-   else if(look===0){
+   else if(look<4)reveal(t,k);
+   else if(look===4){
      frame(i,t,1+.58*power,0,1,(i?-1:1)*.055*power);
      for(let j=1;j<=6;j++)frame(i,t,1+power*(.58+j*.038),0,.11*power,(i?-1:1)*.055*power);
-   }else if(look===1){
+   }else if(look===5){
      const x=W*smooth(.5+.5*k);
      for(let j=0;j<7;j++){
        const offset=clamp(x-j*14*power,0,W);
@@ -296,7 +460,7 @@ export default function mount({parentElement, data}) {
        ctx.save();ctx.beginPath();ctx.rect(W-offset,0,offset,H);ctx.clip();
        frame(1,t,1+.12*power,W-offset,alpha);ctx.restore();
      }
-   }else if(look===2){
+   }else if(look===6){
      frame(1,t,1+.09*power);
      for(let j=0;j<5;j++){
        const x=(j%2?1:-1)*W*smooth((k+1-Math.abs(j-2)*.14)/1.72);
@@ -314,11 +478,14 @@ export default function mount({parentElement, data}) {
  }
  function clipTime(i,t){
    const v=clips[i];
-   return clamp(val('in'+i)+clamp(t-(i?cut():0),0,val('len'+i)-.001),0,v.duration-.002);
+   return clamp(val('in'+i)+Math.min(motion(i,t).position,val('len'+i)-.001),0,v.duration-.002);
  }
  async function seek(i,t){
    const v=clips[i];if(!v)return;
-   const pos=clipTime(i,t);
+   return seekAt(v,clipTime(i,t));
+ }
+ async function seekAt(v,pos){
+   if(Math.abs(v.currentTime-pos)<.0001&&!v.seeking&&v.readyState>=2)return;
    if(Math.abs(v.currentTime-pos)<.0001&&!v.seeking&&v.readyState>=2)return;
    const wait=once(v,'seeked');v.currentTime=pos;await wait;
    if(v.readyState<2)await once(v,'loadeddata');
@@ -331,12 +498,75 @@ export default function mount({parentElement, data}) {
      if(id===generation)paint(t);
    }catch(e){if(id===generation)status(e.message)}
  }
+ // Only process the selected excerpt of the owner's track. Bake effects once
+ // for identical audio on scrubbed previews, offline export and live capture.
+ let mixCache=null;
+ function effect(){
+   const mode=$('#fx').value;
+   return mode==='auto'?(['tape','rise','room','clean'][look]||'clean'):mode;
+ }
+ function editAudio(){
+   const rate=audio.sampleRate, offset=Math.round(val('start')*rate), mode=effect();
+   const count=Math.min(audio.length-offset,Math.round(length()*rate));
+   const beat=Math.round(cut()*rate);
+   const key=[offset,count,beat,mode].join('/');
+   if(mixCache?.audio===audio&&mixCache.key===key)return mixCache.buf;
+   const buf=context().createBuffer(Math.min(2,audio.numberOfChannels),count,rate);
+   const span=Math.min(beat,Math.round(rate*.78));
+   for(let c=0;c<buf.numberOfChannels;c++){
+     const input=audio.getChannelData(c).subarray(offset,offset+count);
+     const out=buf.getChannelData(c);out.set(input);
+     if(mode==='tape'&&span>0){
+       // Briefly accelerate and then drag into the hit. The endpoints and
+       // their slopes stay fixed, so the following beat is still in sync.
+       for(let j=beat-span;j<Math.min(beat,count);j++){
+         const u=(j-beat+span)/span;
+         const pos=j+.195*span*Math.sin(Math.PI*u)**2;
+         const n=Math.floor(pos);
+         if(n+1<count)out[j]=input[n]+(input[n+1]-input[n])*(pos-n);
+       }
+     }
+     if(mode==='rise'&&beat<=count){
+       // Fade in a reversed copy of the lead-in; keep the drop forward.
+       for(let j=0;j<span;j++){
+         const f=beat-span+j, mix=.88*smooth(j/(span*.46))*smooth((span-j)/(rate*.055));
+         out[f]=input[f]*(1-mix)+input[beat-1-j]*mix;
+       }
+     }
+     if(mode==='room'){
+       // Diffuse, short stereo room tail with a filtered feedback network.
+       const begin=Math.max(0,beat-Math.round(.38*rate));
+       const finish=Math.min(count,beat+Math.round(1.5*rate));
+       const tail=new Float32Array(Math.max(0,finish-begin));
+       for(const ms of [29,37,43,53,61,71]){
+         const delay=Math.round((ms+c*2.7)*rate/1000);
+         const line=new Float32Array(delay);
+         let damp=0;
+         for(let j=begin;j<finish;j++){
+           const k=(j-begin)%delay;
+           damp=.32*damp+.68*line[k];
+           line[k]=input[j]+damp*.61;
+           tail[j-begin]+=damp/6;
+         }
+       }
+       for(let j=begin;j<finish;j++){
+         const wet=smooth((j-begin)/(.28*rate))*smooth((finish-j)/rate);
+         out[j]=clamp(input[j]*(1-.16*wet)+tail[j-begin]*.52*wet,-1,1);
+       }
+     }
+   }
+   mixCache={audio,key,buf};return buf;
+ }
+ $('#fx').onchange=()=>{
+   stop();invalidate();update();
+   if(ready())$('#preview').click();
+ };
  // Identical gain envelope for preview, recorded fallback and offline output.
  function soundtrack(context,destination,from,at){
    const src=context.createBufferSource(), gain=context.createGain();
-   const offset=val('start')+from, span=Math.min(length()-from,audio.duration-offset);
+   const buf=editAudio(), offset=from, span=Math.min(length()-from,buf.duration-offset);
    if(span<=0)return null;
-   src.buffer=audio;src.connect(gain);gain.connect(destination);
+   src.buffer=buf;src.connect(gain);gain.connect(destination);
    const level=val('volume')/100;
    gain.gain.setValueAtTime(0,at);
    gain.gain.linearRampToValueAtTime(level,at+Math.min(.04,span*.2));
@@ -351,11 +581,12 @@ export default function mount({parentElement, data}) {
      if(audio)await context().resume();
      await Promise.all([seek(0,from),seek(1,from)]);
      if(id!==generation)return;
+     if(audio)editAudio();
      paint(from);
      record?.rec.start();
      const start=performance.now();
      if(audio)sound=soundtrack(ac,record?.dest||ac.destination,from,ac.currentTime);
-     let active=-1;
+     const running=[false,false], changed=[-1,-1];
      await new Promise((resolve,reject)=>{
        finishLive=resolve;
        function step(){
@@ -363,11 +594,18 @@ export default function mount({parentElement, data}) {
          try{
            const t=from+(performance.now()-start)/1000;
            if(t>=to){paint(to);tick(to);return resolve()}
-           const next=t<cut()?0:t<end()?1:2;
-           if(next!==active){
-             if(active>=0&&active<2)clips[active].pause();
-             active=next;
-             if(next<2)clips[next].play().catch(reject);
+           for(let i=0;i<2;i++){
+             const v=clips[i],m=motion(i,t);
+             if(!m.active){
+               if(running[i]){v.pause();running[i]=false}
+               continue;
+             }
+             if(!running[i]||t-changed[i]>=.055){
+               const drift=clipTime(i,t)-v.currentTime;
+               v.playbackRate=clamp(m.rate+clamp(drift*3,-.22,.22),.3,2.4);
+               changed[i]=t;
+             }
+             if(!running[i]){running[i]=true;v.play().catch(reject)}
            }
            paint(t);tick(t);
            if(record)$('#progress').value=t/to;
@@ -386,17 +624,18 @@ export default function mount({parentElement, data}) {
  $('#position').oninput=e=>scrub(+e.target.value);
  for(const btn of all('[data-view]'))btn.onclick=()=>scrub(+btn.dataset.view?cut()+.05:0);
  for(const btn of all('[data-look]'))btn.onclick=()=>{
-   look=+btn.dataset.look;invalidate();
+   stop();look=+btn.dataset.look;describe();invalidate();
    all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
    if(ready())$('#preview').click();
  };
  $('#sync').onclick=()=>{
-   stop();invalidate();const found=sync();update();
+   stop();invalidate();$('#undoCut').hidden=true;const found=sync();update();
    status(found?'Reveal aligned to a nearby audio hit. Preview to fine-tune.':'No clear hit nearby. Adjust the track start.');
    if(ready())$('#preview').click();
  };
  $('#remove').onclick=()=>{stop();invalidate();resetSong();update();hint()};
  for(const el of all('#settings input[type=range], #quality'))el.oninput=()=>{
+   if(el.id!=='quality'&&el.id!=='volume')$('#undoCut').hidden=true;
    invalidate();const m=el.id.match(/^(in|len|zoom|x|y)([01])$/);
    if(m){trim(+m[2]);$('#undoAlign').hidden=true}
    update();hint();
@@ -409,7 +648,7 @@ export default function mount({parentElement, data}) {
  };
 
  // ISO BMFF: one contiguous chunk per track. Only no-reordering AVC and
- // AAC-LC are accepted here. Unsupported encoders use the recorder path.
+ // AAC-LC or Opus are accepted here. Unsupported encoders use the recorder path.
  function mp4(video,song,frames){
    const byte=(...v)=>Uint8Array.of(...v);
    const u16=n=>byte(n>>>8,n);
@@ -435,9 +674,12 @@ export default function mount({parentElement, data}) {
    const bytes=track=>track.samples.reduce((n,s)=>n+s.length,0);
    function track(info,isAudio,offset){
      const width=isAudio?0:canvas.width,height=isAudio?0:canvas.height;
-     const id=isAudio?2:1, count=info.samples.length, step=isAudio?1024:1600;
+     const id=isAudio?2:1, count=info.samples.length, step=isAudio?info.step:1600;
      const base=join(zeros(6),u16(1));
-     const entry=isAudio?
+     const entry=info.opus?
+       box('Opus',base,zeros(8),u16(2),u16(16),zeros(4),u32(48000*65536),
+         box('dOps',byte(0,2),u16(info.preSkip),u32(48000),u16(0),byte(0))):
+       isAudio?
        box('mp4a',base,zeros(8),u16(2),u16(16),zeros(4),u32(48000*65536),
         full('esds',0,desc(3,u16(id),byte(0),
           desc(4,byte(64,21),byte(0,24,0),u32(256000),u32(192000),desc(5,info.config)),desc(6,byte(2))))):
@@ -465,11 +707,20 @@ export default function mount({parentElement, data}) {
    if(document.hidden)throw Error('Keep this tab visible during export. Please try again.');
  }
  async function encode(){
+   heldKey='';
    const videoConfig={codec:'avc1.420028',width:canvas.width,height:canvas.height,
      bitrate:canvas.width===1080?16000000:9000000,framerate:fps,latencyMode:'realtime',avc:{format:'avc'}};
    const audioConfig={codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:192000};
    if(!window.VideoEncoder||!(await VideoEncoder.isConfigSupported(videoConfig)).supported)return null;
-   if(audio&&(!window.AudioEncoder||!(await AudioEncoder.isConfigSupported(audioConfig)).supported))return null;
+   if(audio){
+     if(!window.AudioEncoder)return null;
+     if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported){
+       // On platforms without AAC, avoid real-time frame drops on the reveal.
+       audioConfig.codec='opus';
+       audioConfig.opus={format:'opus',frameDuration:20000};
+       if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported)return null;
+     }
+   }
    let fault;
    function stream(){
      const data={samples:[],keys:[],config:null,ts:-Infinity};
@@ -490,27 +741,33 @@ export default function mount({parentElement, data}) {
    const frames=Math.round(length()*fps);
    try{
      if(ae){
+       track.opus=audioConfig.codec==='opus';
+       const step=track.step=track.opus?960:1024;
        ae.configure(audioConfig);
        const offline=new OfflineAudioContext(2,frames*1600,48000);
        soundtrack(offline,offline.destination,0,0);
        const mix=await offline.startRendering();
-       for(let j=0;j<mix.length;j+=1024){
+       for(let j=0;j<mix.length;j+=step){
          check();
-         const data=new Float32Array(2048);
-         for(let c=0;c<2;c++)data.set(mix.getChannelData(c).subarray(j,j+1024),1024*c);
-         const sample=new AudioData({format:'f32-planar',numberOfChannels:2,numberOfFrames:1024,sampleRate:48000,timestamp:Math.round(j*1e6/48000),data});
+         const data=new Float32Array(step*2);
+         for(let c=0;c<2;c++)data.set(mix.getChannelData(c).subarray(j,j+step),step*c);
+         const sample=new AudioData({format:'f32-planar',numberOfChannels:2,numberOfFrames:step,sampleRate:48000,timestamp:Math.round(j*1e6/48000),data});
          try{ae.encode(sample)}finally{sample.close()}
          if(ae.encodeQueueSize>20)await sleep(4);
        }
        await ae.flush();
-       if(!track.config||track.samples.length*1024<mix.length-1024)return null;
+       if(track.opus){
+         // OpusHead stores the lookahead in little endian, dOps in big endian.
+         track.preSkip=track.config?.length>=12 ? track.config[10]+256*track.config[11] : 312;
+       }
+       if((!track.opus&&!track.config)||track.samples.length*step<mix.length-step)return null;
      }
      ve.configure(videoConfig);
      for(let f=0;f<frames;f++){
        check();if(fault)throw fault;
        const t=f/fps;
        if(t<end()){
-         if((look===1||look===2)&&Math.abs(t-cut())<=val('pace')/2)await Promise.all([seek(0,t),seek(1,t)]);
+         if((look<4||look===5||look===6)&&Math.abs(t-cut())<=val('pace')/2)await Promise.all([seek(0,t),seek(1,t)]);
          else await seek(t<cut()?0:1,t);
        }
        paint(t);tick(t);
@@ -558,7 +815,7 @@ export default function mount({parentElement, data}) {
      status('Rendering frames… Keep this tab open.');
      if(audio)await context().resume();
      let blob;
-     try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e}
+     try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e;console.warn('Switching to live capture:',e.name)}
      check();const recorded=!blob;if(recorded)blob=await recordLive();check();
      const ext=blob.type.includes('mp4')?'mp4':'webm';
      result=URL.createObjectURL(blob);

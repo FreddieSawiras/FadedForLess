@@ -50,3 +50,10 @@ p,#status{color:var(--sub);font-size:13px;overflow-wrap:anywhere}
  .upload{padding:12px}
  #reel{margin-top:16px}
 }
+
+.auto button{flex:1}
+#director{color:#08130e;background:var(--mint);font-size:16px;font-weight:bold;min-height:48px}
+#styleHint{min-height:2.8em;margin-top:-6px}
+#mix .quality{font-size:14px}
+#fx{max-width:68%;text-overflow:ellipsis}
+details[open]>.control,details[open]>.pair{margin-block:12px}
