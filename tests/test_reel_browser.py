@@ -132,6 +132,47 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     silent.value.save_as(silent_path)
     decoded=run("-i",silent_path,"-vf","scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
     assert len(decoded)==120*3, len(decoded)
+    # Both inputs append on later picks. Exercise ordering, per-shot trims,
+    # selective removal and real decoded frames on both sides of the reveal.
+    def clear_sequence():
+        while page.locator("[data-remove]").count():
+            page.locator("[data-remove]").first.click()
+        assert page.locator("#export").is_disabled()
+    def add(side, files):
+        page.locator("#"+side).set_input_files(files)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    clear_sequence()
+    for color in ["lime","yellow"]:
+        run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",base/(color+".mp4"))
+    add("before",[base/"before.mp4",base/"lime.mp4"])
+    assert page.locator("#export").is_disabled()
+    page.get_by_role("button",name="Move Before 2 earlier").click()
+    add("after",[base/"after.mp4",base/"lime.mp4"])
+    add("after",base/"yellow.mp4")
+    page.get_by_role("button",name="Remove After 2").click()
+    assert page.locator(".jump span").all_text_contents()==["lime.mp4","before.mp4","after.mp4","yellow.mp4"]
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.evaluate("""()=>{
+      const len=document.querySelector('#len2');len.value=.8;len.dispatchEvent(new Event('input'));
+      if(Math.abs(probe.cut()-2)>.001||Math.abs(probe.end()-4.4)>.001)throw Error("incorrect clip offsets")
+    }""")
+    add("song",base/"input.wav")
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print("Multi-clip",page.locator("#status").inner_text())
+    assert page.locator("#download").is_visible()
+    with page.expect_download() as multi:
+        page.locator("#download").click()
+    path=base/multi.value.suggested_filename
+    multi.value.save_as(path)
+    green,red,blue,yellow,outro=[pixel(t) for t in (.32,1.37,2.61,3.85,5.43)]
+    print("Sequence colors",green,red,blue,yellow,outro)
+    assert green[1]>200 and green[0]<40 and red[0]>200 and red[1]<40
+    assert blue[2]>200 and yellow[0]>200 and yellow[1]>200 and yellow[2]<40
+    assert min(outro)>5 and max(outro)<100
+    assert len(run("-i",path,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-"))>=5.8*96000
+    page.locator("#remove").click()
+    clear_sequence()
     # Only the late window of the after clip matches the before frame.
     pattern="drawgrid=w=48:h=72:t=5:c=white"
     for name,seconds in [("before",1.2),("after",3.6)]:
