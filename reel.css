@@ -78,3 +78,14 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 .spinPair button,#skipModel{width:100%}
 #skipModel{margin-bottom:12px;color:var(--mint)}
 #spinEditor[open] summary{color:var(--mint)}
+
+#reel .recipes{display:grid;gap:10px}
+#reel .recipe{display:grid;align-content:center;gap:4px;text-align:left;padding:12px}
+.recipe i{font:600 11px monospace;color:var(--mint);margin-right:4px}
+.recipe span,.recipe small{font-size:12px;font-weight:400;color:var(--sub)}
+.recipe small{font-size:11px}
+.recipe[aria-pressed=true] small,.recipe.saved small{color:var(--mint)}
+#reel .recipe:last-child{grid-column:1/-1}
+#referenceBox summary{font-size:14px;color:var(--mint)}
+#referenceBox .upload,#forgetSound{margin-block:10px;width:100%}
+#refNote{padding-bottom:8px}
