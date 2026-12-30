@@ -66,7 +66,8 @@ export default function mount({parentElement, data}) {
  const cut=()=>val('len0'), end=()=>cut()+val('len1'), length=()=>end()+outro;
  let look=0, audio=null, ac=null, sound=null, result=null, pending=false, disposed=false;
  let finishLive=null, heldKey='';
- const held=document.createElement('canvas');
+ const held=document.createElement('canvas'), trail=document.createElement('canvas');
+ trail.width=270;trail.height=480;
  const descriptions=[
    'Slow opening, then a speed ramp through the reveal.',
    'Frame skips and torn scan lines lock back into focus.',
@@ -391,8 +392,14 @@ export default function mount({parentElement, data}) {
      const push=amount**2;
      blend(1+.31*push,-k*push*100,.028*push*k);
      // Trailing exposures converge at the center instead of a hard zoom jump.
-     for(let j=1;j<=4;j++){
-       frame(side,t,1+(.31+j*.055)*push,-k*push*100,.105*push,.028*push*k);
+     if(push>.02){
+       trail.getContext('2d').drawImage(canvas,0,0,270,480);
+       ctx.save();ctx.globalAlpha=.105*push;
+       for(let j=1;j<=4;j++){
+         const spread=.023*j*push;
+         ctx.drawImage(trail,-spread*W,-spread*H,W*(1+2*spread),H*(1+2*spread));
+       }
+       ctx.restore();
      }
    }else if(look===1){
      // Hold short groups of frames while the underlying source keeps running.
@@ -641,7 +648,7 @@ export default function mount({parentElement, data}) {
  };
 
  // ISO BMFF: one contiguous chunk per track. Only no-reordering AVC and
- // AAC-LC are accepted here. Unsupported encoders use the recorder path.
+ // AAC-LC or Opus are accepted here. Unsupported encoders use the recorder path.
  function mp4(video,song,frames){
    const byte=(...v)=>Uint8Array.of(...v);
    const u16=n=>byte(n>>>8,n);
@@ -667,9 +674,12 @@ export default function mount({parentElement, data}) {
    const bytes=track=>track.samples.reduce((n,s)=>n+s.length,0);
    function track(info,isAudio,offset){
      const width=isAudio?0:canvas.width,height=isAudio?0:canvas.height;
-     const id=isAudio?2:1, count=info.samples.length, step=isAudio?1024:1600;
+     const id=isAudio?2:1, count=info.samples.length, step=isAudio?info.step:1600;
      const base=join(zeros(6),u16(1));
-     const entry=isAudio?
+     const entry=info.opus?
+       box('Opus',base,zeros(8),u16(2),u16(16),zeros(4),u32(48000*65536),
+         box('dOps',byte(0,2),u16(info.preSkip),u32(48000),u16(0),byte(0))):
+       isAudio?
        box('mp4a',base,zeros(8),u16(2),u16(16),zeros(4),u32(48000*65536),
         full('esds',0,desc(3,u16(id),byte(0),
           desc(4,byte(64,21),byte(0,24,0),u32(256000),u32(192000),desc(5,info.config)),desc(6,byte(2))))):
@@ -702,7 +712,15 @@ export default function mount({parentElement, data}) {
      bitrate:canvas.width===1080?16000000:9000000,framerate:fps,latencyMode:'realtime',avc:{format:'avc'}};
    const audioConfig={codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:192000};
    if(!window.VideoEncoder||!(await VideoEncoder.isConfigSupported(videoConfig)).supported)return null;
-   if(audio&&(!window.AudioEncoder||!(await AudioEncoder.isConfigSupported(audioConfig)).supported))return null;
+   if(audio){
+     if(!window.AudioEncoder)return null;
+     if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported){
+       // On platforms without AAC, avoid real-time frame drops on the reveal.
+       audioConfig.codec='opus';
+       audioConfig.opus={format:'opus',frameDuration:20000};
+       if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported)return null;
+     }
+   }
    let fault;
    function stream(){
      const data={samples:[],keys:[],config:null,ts:-Infinity};
@@ -723,20 +741,26 @@ export default function mount({parentElement, data}) {
    const frames=Math.round(length()*fps);
    try{
      if(ae){
+       track.opus=audioConfig.codec==='opus';
+       const step=track.step=track.opus?960:1024;
        ae.configure(audioConfig);
        const offline=new OfflineAudioContext(2,frames*1600,48000);
        soundtrack(offline,offline.destination,0,0);
        const mix=await offline.startRendering();
-       for(let j=0;j<mix.length;j+=1024){
+       for(let j=0;j<mix.length;j+=step){
          check();
-         const data=new Float32Array(2048);
-         for(let c=0;c<2;c++)data.set(mix.getChannelData(c).subarray(j,j+1024),1024*c);
-         const sample=new AudioData({format:'f32-planar',numberOfChannels:2,numberOfFrames:1024,sampleRate:48000,timestamp:Math.round(j*1e6/48000),data});
+         const data=new Float32Array(step*2);
+         for(let c=0;c<2;c++)data.set(mix.getChannelData(c).subarray(j,j+step),step*c);
+         const sample=new AudioData({format:'f32-planar',numberOfChannels:2,numberOfFrames:step,sampleRate:48000,timestamp:Math.round(j*1e6/48000),data});
          try{ae.encode(sample)}finally{sample.close()}
          if(ae.encodeQueueSize>20)await sleep(4);
        }
        await ae.flush();
-       if(!track.config||track.samples.length*1024<mix.length-1024)return null;
+       if(track.opus){
+         // OpusHead stores the lookahead in little endian, dOps in big endian.
+         track.preSkip=track.config?.length>=12 ? track.config[10]+256*track.config[11] : 312;
+       }
+       if((!track.opus&&!track.config)||track.samples.length*step<mix.length-step)return null;
      }
      ve.configure(videoConfig);
      for(let f=0;f<frames;f++){
@@ -791,7 +815,7 @@ export default function mount({parentElement, data}) {
      status('Rendering frames… Keep this tab open.');
      if(audio)await context().resume();
      let blob;
-     try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e}
+     try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e;console.warn('Switching to live capture:',e.name)}
      check();const recorded=!blob;if(recorded)blob=await recordLive();check();
      const ext=blob.type.includes('mp4')?'mp4':'webm';
      result=URL.createObjectURL(blob);
