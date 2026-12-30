@@ -33,6 +33,7 @@ export default function mount({parentElement, data}) {
     <div class="looks">${['Snap zoom','Whip pan','Split slide','Film burn'].map((s,i)=>`<button data-look="${i}" aria-pressed="${i===0}">${s}</button>`).join('')}</div>
     ${range('pace','Transition length',.3,1.2,.7,.05)}
     <button id="preview" disabled>Preview transition</button>
+    <div class="pair"><button id="align" disabled>Match framing</button><button id="undoAlign" hidden>Undo match</button></div>
     <details><summary>Trim &amp; frame</summary>
      ${['Before','After'].map((name,i)=>`<section><h3>${name} <button data-view="${i}">View clip</button></h3>
        ${range('in'+i,'Start',0,1,0)}${range('len'+i,'Length',.5,12,i?5:3)}
@@ -60,7 +61,7 @@ export default function mount({parentElement, data}) {
  const ready=()=>!!(clips[0]&&clips[1]&&logoOK&&!pending);
  function controls(){
    $('#settings').disabled=pending||exporting;
-   for(const id of ['play','preview','export','position'])$('#'+id).disabled=!ready()||exporting;
+   for(const id of ['play','preview','export','position','align'])$('#'+id).disabled=!ready()||exporting;
    $('#cancel').hidden=$('#progress').hidden=!exporting;
  }
  function release(v){
@@ -109,7 +110,7 @@ export default function mount({parentElement, data}) {
      await once(v,'loadeddata');
      if(!v.videoWidth||!Number.isFinite(v.duration)||v.duration<.55)throw Error('Choose a video at least 0.55 seconds long.');
      if(disposed){release(v);return}
-     release(clips[i]);clips[i]=v;
+     release(clips[i]);clips[i]=v;$('#undoAlign').hidden=true;
      $('#len'+i).max=Math.min(12,Math.floor(v.duration*100)/100);
      $('#len'+i).value=Math.min(v.duration,i?5:3);
      $('#in'+i).value=0;
@@ -167,7 +168,7 @@ export default function mount({parentElement, data}) {
        if(disposed)return;
        $('#'+id+'Name').textContent=file.name;
        if(audio&&i===0)sync();
-       pending=false;update();await scrub(i===1?cut()+.6:0);
+       pending=false;update();await scrub(ready()?0:i===1?cut()+.2:0);
        hint();
      }catch(err){status(err.message||'Unable to open this file.')}
      finally{pending=false;controls()}
@@ -182,6 +183,65 @@ export default function mount({parentElement, data}) {
    status(warnings.join(' ')||'Ready to preview · '+length().toFixed(2)+'s');
  }
 
+ // Compare central edge patterns near the cut. Sample small images locally,
+ // so there is no face recognition, persistent template or third-party upload.
+ function edges(i){
+   const c=document.createElement('canvas');c.width=72;c.height=128;
+   const g=c.getContext('2d',{willReadFrequently:true}),v=clips[i];
+   const scale=Math.max(72/v.videoWidth,128/v.videoHeight)*val('zoom'+i)/100*1.045;
+   const w=v.videoWidth*scale,h=v.videoHeight*scale;
+   g.drawImage(v,(72-w)*val('x'+i)/100,(128-h)*val('y'+i)/100,w,h);
+   const pixels=g.getImageData(0,0,72,128).data;
+   const luma=new Float32Array(72*128),edge=new Float32Array(72*128);
+   for(let j=0;j<luma.length;j++)luma[j]=.3*pixels[4*j]+.6*pixels[4*j+1]+.1*pixels[4*j+2];
+   for(let j=73;j<luma.length-73;j++)edge[j]=Math.min(90,Math.abs(luma[j+1]-luma[j-1])+Math.abs(luma[j+72]-luma[j-72]));
+   return {edge,w,h};
+ }
+ function matchFraming(){
+   const before=edges(0).edge, after=edges(1);
+   let best=null, original=0;
+   // Search within real image bounds. Penalize aggressive crops and large shifts.
+   for(const zoom of [1,1.04,1.08,1.12,1.16,1.20]){
+     if(zoom*val('zoom1')>220)continue;
+     for(let dx=-6;dx<=6;dx++)for(let dy=-10;dy<=10;dy++){
+       const x=(zoom*((after.w-72)*val('x1')/100+36)-36-dx)/(zoom*after.w-72);
+       const y=(zoom*((after.h-128)*val('y1')/100+64)-64-dy)/(zoom*after.h-128);
+       if(x<-.001||x>1.001||y<-.001||y>1.001)continue;
+       let ab=0,aa=0,bb=0;
+       for(let row=20;row<102;row+=2)for(let col=9;col<63;col+=2){
+         const a=before[row*72+col];
+         const b=after.edge[Math.round((row-64-dy)/zoom+64)*72+Math.round((col-36-dx)/zoom+36)];
+         ab+=a*b;aa+=a*a;bb+=b*b;
+       }
+       const score=ab/Math.max(1,Math.sqrt(aa*bb))-.16*(zoom-1)-.002*(Math.abs(dx)+Math.abs(dy));
+       if(!dx&&!dy&&zoom===1)original=score;
+       if(!best||score>best.score)best={score,x,y,zoom};
+     }
+   }
+   if(!best||best.score<.43||best.score<original+.045)return false;
+   const fields=['zoom1','x1','y1'],previous=fields.map(val);
+   [best.zoom*previous[0],100*best.x,100*best.y].forEach((n,i)=>$('#'+fields[i]).value=Math.round(n));
+   $('#undoAlign').hidden=false;
+   $('#undoAlign').onclick=()=>{
+     fields.forEach((key,i)=>$('#'+key).value=previous[i]);
+     $('#undoAlign').hidden=true;invalidate();update();hint();$('#preview').click();
+   };
+   return true;
+ }
+ $('#align').onclick=async()=>{
+   if(!ready())return;
+   stop();pending=true;controls();status('Comparing frames…');
+   let matched=false;
+   try{
+     await Promise.all([seek(0,cut()-.04),seek(1,cut()+.04)]);
+     if(disposed)return;
+     matched=matchFraming();
+     if(matched)invalidate();
+     status(matched?'After clip reframed. Check the reveal or undo the match.':'No clear improvement found. Framing left unchanged.');
+   }catch(e){status(e.message)}
+   finally{pending=false;update()}
+   if(matched)$('#preview').click();else scrub(cursor);
+ };
  // Normalized portrait coordinates shared by preview and full resolution render.
  const W=1080,H=1920;
  function frame(i,t,zoom=1,dx=0,alpha=1,angle=0){
@@ -318,7 +378,9 @@ export default function mount({parentElement, data}) {
      });
    }finally{if(id===generation)stop()}
  }
- function preview(start,finish){live(start,finish).catch(()=>{stop();status('Playback failed. Try a browser-compatible MP4.')})}
+ function preview(start,finish){
+   if(matchMedia('(max-width:700px)').matches)$('.monitor').scrollIntoView({block:'center'});
+   live(start,finish).catch(()=>{stop();status('Playback failed. Try a browser-compatible MP4.')})}
  $('#play').onclick=()=>playing?stop():preview(cursor>=length()-.05?0:cursor,length());
  $('#preview').onclick=()=>preview(Math.max(0,cut()-1.25),Math.min(end(),cut()+1.45));
  $('#position').oninput=e=>scrub(+e.target.value);
@@ -336,8 +398,13 @@ export default function mount({parentElement, data}) {
  $('#remove').onclick=()=>{stop();invalidate();resetSong();update();hint()};
  for(const el of all('#settings input[type=range], #quality'))el.oninput=()=>{
    invalidate();const m=el.id.match(/^(in|len|zoom|x|y)([01])$/);
-   if(m)trim(+m[2]);update();hint();
-   const t=m?(+m[2]?cut()+Math.min(.65,val('len1')/2):Math.min(cursor,cut()/2)):cursor;
+   if(m){trim(+m[2]);$('#undoAlign').hidden=true}
+   update();hint();
+   let t=cursor;
+   if(m){
+     const i=+m[2], base=i?cut():0, len=val('len'+i);
+     t=base+(m[1]==='len'?Math.max(0,len-.05):m[1]==='in'?0:len/2);
+   }
    scrub(t);
  };
 
@@ -492,12 +559,12 @@ export default function mount({parentElement, data}) {
      if(audio)await context().resume();
      let blob;
      try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e}
-     check();if(!blob)blob=await recordLive();check();
+     check();const recorded=!blob;if(recorded)blob=await recordLive();check();
      const ext=blob.type.includes('mp4')?'mp4':'webm';
      result=URL.createObjectURL(blob);
      const link=$('#download');link.href=result;link.download='FadedForLess-'+Date.now()+'.'+ext;
      link.textContent='Save '+ext.toUpperCase()+' · '+(blob.size/1e6).toFixed(1)+' MB';link.hidden=false;
-     status('Reel ready · '+canvas.width+' × '+canvas.height);
+     status('Reel ready · '+canvas.width+' × '+canvas.height+' · '+(recorded?'Real-time capture':'Frame-by-frame render'));
    }catch(e){status(canceled?'Export cancelled.':e.message||'Export failed. Try 720p.')}
    finally{
      exporting=false;canvas.width=540;canvas.height=960;controls();
