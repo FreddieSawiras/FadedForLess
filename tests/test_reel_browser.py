@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.add_script_tag(content=script)
     page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
     assert page.locator("#newEdit").is_hidden()
-    page.evaluate("window.hostCleanup=document.querySelector('#reel').dispose")
+    page.evaluate("()=>{window.hostCleanup=document.querySelector('#reel').dispose}")
     for name,color in [("before","red"),("after","blue")]:
         clip = base/(name+".mp4")
         run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",clip)
