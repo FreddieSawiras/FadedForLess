@@ -42,6 +42,7 @@ export default function mount({parentElement, data}) {
     <p id="styleHint" role="status"></p>
     <details hidden id="spinEditor">
       <summary>Adjust Head Spin</summary>
+      <button id="retryDetector" hidden>Retry automatic cutout</button>
       <p>Drag each oval over the head. Slide to resize, then preview.</p>
       <div class="spinPair">
         ${['Before','After'].map((name,i)=>`<div>
@@ -586,38 +587,78 @@ export default function mount({parentElement, data}) {
    $('#radius'+i).onchange=()=>changeGuide(i);
    $('#reset'+i).onclick=()=>changeGuide(i,true);
  }
+ let importAttempt=0;
+ async function loadSpinDetector(){
+   const url=new URL('/ffl-vision/v1/head_spin.mjs?mode=detect3',location.origin);
+   if(importAttempt)url.searchParams.set('retry',importAttempt);
+   try{return await import(url.href)}
+   catch(error){importAttempt++;throw error}
+ }
+ $('#retryDetector').onclick=()=>{
+   if(!ready()||exporting||look!==8)return;
+   stop();spin=null;invalidate();$('#preview').click();
+ };
+ async function spinPhoto(i,factor){
+   const c=main(i);
+   const t=clamp(cut()+(i?1:-1)*spinHalf()*factor,c.start+.01,c.stop-.01);
+   await seek(i,t);
+   const photo=document.createElement('canvas');photo.width=W;photo.height=H;
+   frame(i,t,1,0,1,0,photo.getContext('2d',{alpha:false}));
+   return photo;
+ }
  async function prepareSpin(){
    if(look!==8||spin?.key===spinKey())return;
    const key=spinKey(), hint=$('#styleHint'),skip=$('#skipModel');
    pending=true;controls();
-   hint.textContent='Finding both heads on this device…';
-   status('Preparing Head Spin…');
-   let timeout;
+   hint.textContent='Loading the head detector on this device…';
+   status('Loading Head Spin…');
+   let timeout,skipped=false,nearby=false,reason='';
+   const stopped=()=>disposed||(exporting&&canceled);
    try{
-     const photos=await Promise.all([0,1].map(async i=>{
-       const t=cut()+(i?1:-1)*spinHalf()*.87;
-       await seek(i,t);
-       const c=document.createElement('canvas');c.width=W;c.height=H;
-       frame(i,t,1,0,1,0,c.getContext('2d',{alpha:false}));
-       return c;
-     }));
-     if(disposed||exporting&&canceled)return;
-     let detected=null, reason='Auto detection is unavailable.';
+     const photos=await Promise.all([0,1].map(i=>spinPhoto(i,.87)));
+     if(stopped())return;
+     const detected=[null,null];
      try{
        const manual=new Promise(resolve=>{
          skip.hidden=false;
-         skip.onclick=()=>{reason='Manual positioning selected.';resolve(null)};
-         timeout=setTimeout(()=>{reason='Auto detection took too long.';resolve(null)},15000);
+         skip.onclick=()=>{skipped=true;reason='Manual positioning selected.';resolve(null)};
+         timeout=setTimeout(()=>{skipped=true;reason='Detector loading timed out.';resolve(null)},40000);
        });
-       const work=import(new URL('/ffl-vision/v1/head_spin.mjs?mode=detect2',location.origin).href)
-         .then(m=>m.detectHeads(photos));
-       detected=await Promise.race([work,manual]);
+       const work=loadSpinDetector().then(async detector=>{
+         if(skipped||stopped())return null;
+         return {detector,shapes:await detector.detectHeads(photos)};
+       });
+       const first=await Promise.race([work,manual]);
+       clearTimeout(timeout);
+       if(first&&!skipped&&!stopped()){
+         [detected[0],detected[1]]=first.shapes;
+         // Search only the missing side within its selected clip. Keep the
+         // first good frame and mask together without shifting the beat.
+         for(const factor of [.38,1.4,2.1,2.9]){
+           const missing=[0,1].filter(i=>!detected[i]);
+           if(!missing.length||skipped||stopped())break;
+           status('Checking nearby frames…');
+           hint.textContent='Looking for a clearer angle near the cut…';
+           const alternatives=await Promise.all(missing.map(i=>spinPhoto(i,factor)));
+           if(skipped||stopped())break;
+           const shapes=await first.detector.detectHeads(alternatives,false);
+           missing.forEach((i,j)=>{
+             if(shapes[j]){
+               photos[i].width=0;
+               photos[i]=alternatives[j];detected[i]=shapes[j];nearby=true;
+             }else alternatives[j].width=0;
+           });
+         }
+       }
      }catch(err){
+       reason=/webgl|gl context/i.test(err.message)?
+         'Auto detection is unavailable. Check browser graphics support.':
+         'The head detector is unavailable. Try loading it again.';
        console.warn('Using manual Head Spin:',err.message);
      }
-     if(disposed||exporting&&canceled)return;
-     if(detected)reason='Couldn’t isolate '+(!detected[0]&&!detected[1]?'either head':!detected[0]?'the Before head':'the After head')+'.';
-     detected=detected||[null,null];
+     if(stopped())return;
+     $('#retryDetector').hidden=!reason;
+     if(!reason&&detected.includes(null))reason='Couldn’t isolate '+(!detected[0]&&!detected[1]?'either head':!detected[0]?'the Before head':'the After head')+' across nearby frames.';
      const guides=detected.map(defaultGuide);
      if(!detected[0]&&detected[1])guides[0]={...guides[1]};
      if(!detected[1]&&detected[0])guides[1]={...guides[0]};
@@ -628,7 +669,7 @@ export default function mount({parentElement, data}) {
      editor.hidden=false;editor.open=manual;
      showGuide(0);showGuide(1);
      hint.textContent=manual?reason+' Head Spin is using an oval cutout. Adjust it below if needed.':
-       'Both heads detected. You can fine-tune either cutout below.';
+       (nearby?'Both heads detected using nearby frames.':'Both heads detected.')+' You can fine-tune either cutout below.';
      status(manual?'Head Spin ready with manual positioning.':'Head Spin ready.');
    }finally{
      clearTimeout(timeout);skip.hidden=true;skip.onclick=null;pending=false;controls();
