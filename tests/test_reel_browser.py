@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import wave
+import re
 
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
@@ -65,7 +66,17 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert first[0]>160 and second[2]>160 and min(logo_frame)>5
     pcm=run("-i",path,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-")
     assert len(pcm)>3.6*96000 and max(pcm)>0
-    run("-i",path,"-map","0:v","-fps_mode","passthrough","-f","null","-")
+    # Inspect native timestamps before any constant-rate conversion.
+    frames=subprocess.run([ff,"-hide_banner","-i",str(path),"-map","0:v","-vf","scale=1:1,format=rgb24,showinfo",
+        "-fps_mode","passthrough","-f","rawvideo","-"],capture_output=True,check=True)
+    stamps=[float(s) for s in re.findall(rb'pts_time:\s*([0-9.eE+-]+)',frames.stderr)]
+    assert len(stamps)==len(frames.stdout)//3 and len(stamps)>50
+    assert all(a<b for a,b in zip(stamps,stamps[1:]))
+    reveal=next(t for j,t in enumerate(stamps) if frames.stdout[j*3+2]>frames.stdout[j*3])
+    samples=memoryview(pcm).cast("h")
+    hit=next(i for i,v in enumerate(samples) if abs(v)>3000)/48000
+    print("Reveal at",reveal,"s, audio hit at",hit,"s")
+    assert abs(hit-1.2)<.15 and abs(reveal-hit)<.15
     page.locator("#remove").click()
     page.select_option("#quality","720")
     page.locator("#export").click()
