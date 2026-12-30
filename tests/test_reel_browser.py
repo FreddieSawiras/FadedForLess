@@ -5,6 +5,12 @@ import subprocess
 import tempfile
 import wave
 import re
+import sys
+from urllib.parse import urlparse
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ffl_performance import routes
 
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
@@ -21,6 +27,19 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.on("pageerror", lambda e: print("JS error",e,flush=True))
     page.on("console", lambda m: print(m.text[:300],flush=True))
     page.route("https://reel.test/",lambda route: route.fulfill(content_type="text/html",body='<!doctype html><div id="reel"></div>'))
+    client = TestClient(Starlette(routes=routes))
+    assert client.get("/ffl-vision/v1/app.py").status_code == 404
+    downloads=[]
+    def assets(route):
+        request=route.request
+        assert request.method=="GET" and not request.post_data
+        url=urlparse(request.url)
+        assert url.netloc=="reel.test" and url.path.startswith("/ffl-vision/v1/")
+        response=client.get(url.path)
+        print("Local asset",url.path,response.status_code)
+        downloads.append(url.path)
+        route.fulfill(status=response.status_code,content_type=response.headers.get("content-type"),body=response.content)
+    page.route("https://reel.test/ffl-vision/**",assets)
     page.goto("https://reel.test/")
     page.add_style_tag(content=Path("reel.css").read_text())
     logo = "data:image/png;base64,"+base64.b64encode(Path("assets/logo.png").read_bytes()).decode()
@@ -190,6 +209,44 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert float(page.locator("#in1").input_value())>1.5
     page.locator("#undoCut").click()
     assert float(page.locator("#in1").input_value())==0
+    assert not downloads
+    # A background pattern has no isolated face and must fall back safely.
+    def spin_preview():
+        page.locator('[data-look="8"]').click()
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+        print("Mask result",page.locator("#status").inner_text(),page.locator("#styleHint").inner_text())
+    spin_preview()
+    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
+    assert "Could not isolate" in page.locator("#status").inner_text()
+    clear_sequence()
+    portrait=base/"portrait.mp4"
+    run("-loop","1","-i","/tmp/portrait.jpg","-vf",
+        "scale=330:500:force_original_aspect_ratio=decrease,pad=360:640:(ow-iw)/2:(oh-ih)/2:color=0x182434,drawbox=x=30:y=570:w=55:h=35:c=green:t=fill",
+        "-t","1.2","-r","30","-c:v","libx264","-pix_fmt","yuv420p",portrait)
+    add("before",portrait)
+    add("after",portrait)
+    spin_preview()
+    assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
+    assert "Head Spin ready" in page.locator("#status").inner_text()
+    requests_before_export=len(downloads)
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert page.locator("#download").is_visible()
+    assert len(downloads)==requests_before_export
+    with page.expect_download() as spin_download:
+        page.locator("#download").click()
+    path=base/"spin.mp4"
+    spin_download.value.save_as(path)
+    def sample(t):
+        return run("-i",path,"-ss",t,"-frames:v","1","-vf","scale=180:320","-pix_fmt","gray","-f","rawvideo","-")
+    a,b=sample(1.06),sample(1.20)
+    assert len(a)==len(b)==180*320
+    changes=[abs(x-y) for x,y in zip(a,b)]
+    still=sum(changes[280*180:])/(40*180)
+    moving=sum(d>18 for d in changes[:260*180])
+    print("Head Spin: changed pixels",moving,"background delta",still)
+    assert moving>140 and still<3
+    client.close()
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
     browser.close()
