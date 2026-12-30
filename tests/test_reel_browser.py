@@ -161,6 +161,69 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     def add(side, files):
         page.locator("#"+side).set_input_files(files)
         page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    # Check all five full previews and store the sound from our earlier
+    # synthetic red-to-blue export. Its known visual cut and impulse coincide.
+    def pick(index):
+        button=page.locator(f'[data-look="{index}"]')
+        button.click()
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+        assert button.get_attribute("aria-pressed")=="true"
+        assert page.locator("#play").inner_text()=="Pause"
+    for index in [9,10,11,12,13]:
+        pick(index)
+        assert not page.locator("#mix").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.evaluate("""()=>{
+          const {motion,cut,end}=probe;
+          for(const i of [0,1]){
+            let last=0;
+            for(let t=0;t<=end()+.05;t+=.02){
+              const {position}=motion(i,t);
+              if(position<last-.0001||position>1.201)throw Error("bad preset timing");
+              last=position;
+            }
+          }
+        }""")
+        page.wait_for_timeout(100)
+    add("reference",path)
+    print("Preset cue",page.locator("#refNote").inner_text())
+    assert "Estimated reveal" in page.locator("#refNote").inner_text()
+    assert page.locator("#track4").inner_text()=="Saved sound"
+    assert abs(page.evaluate("probe.cut()")-1.2)<.12
+    pick(11)
+    assert not page.locator("#mix").is_visible()
+    pick(13)
+    assert page.locator("#mix").is_visible()
+    assert page.locator("#fx").input_value()=="clean"
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    with page.expect_download() as rendered:
+        page.locator("#download").click()
+    remix=base/"preset.mp4"
+    rendered.value.save_as(remix)
+    sound=run("-i",remix,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-")
+    pulse=next(j for j,v in enumerate(memoryview(sound).cast("h")) if abs(v)>2000)/48000
+    assert abs(pulse-page.evaluate("probe.cut()"))<.15
+    # Remount to confirm the saved per-style track survives leaving the page.
+    page.evaluate("document.querySelector('#reel').dispose()")
+    page.reload()
+    page.add_style_tag(content=Path("reel.css").read_text())
+    page.add_script_tag(content=script)
+    page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
+    page.wait_for_function("()=>document.querySelector('#track4').textContent==='Saved sound'")
+    for side in ["before","after"]:
+        add(side,base/(side+".mp4"))
+    page.wait_for_function("()=>!document.querySelector('#play').disabled")
+    pick(13)
+    assert page.locator("#mix").is_visible()
+    page.locator("#refSetup summary").click()
+    page.locator("#forgetSound").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert not page.locator("#mix").is_visible()
+    assert page.locator("#track4").inner_text()=="Add sound once"
+    page.locator('[data-look="0"]').click()
+    page.select_option("#quality","720")
+    print("All five one-tap presets, saved sound, timing and deletion passed.")
     clear_sequence()
     for color in ["lime","yellow"]:
         run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",base/(color+".mp4"))
