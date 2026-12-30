@@ -5,6 +5,12 @@ import subprocess
 import tempfile
 import wave
 import re
+import sys
+from urllib.parse import urlparse
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ffl_performance import routes
 
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
@@ -15,12 +21,26 @@ def run(*args):
 
 with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     base = Path(tmp)
-    browser = pw.chromium.launch(channel="chrome", args=["--autoplay-policy=no-user-gesture-required"])
+    browser = pw.chromium.launch(channel="chrome", args=["--autoplay-policy=no-user-gesture-required",
+                             "--use-gl=angle","--use-angle=swiftshader"])
     page = browser.new_page(viewport={"width":375,"height":812})
     page.set_default_timeout(90000)
     page.on("pageerror", lambda e: print("JS error",e,flush=True))
     page.on("console", lambda m: print(m.text[:300],flush=True))
     page.route("https://reel.test/",lambda route: route.fulfill(content_type="text/html",body='<!doctype html><div id="reel"></div>'))
+    client = TestClient(Starlette(routes=routes))
+    assert client.get("/ffl-vision/v1/app.py").status_code == 404
+    downloads=[]
+    def assets(route):
+        request=route.request
+        assert request.method=="GET" and not request.post_data
+        url=urlparse(request.url)
+        assert url.netloc=="reel.test" and url.path.startswith("/ffl-vision/v1/")
+        response=client.get(url.path)
+        print("Local asset",url.path,response.status_code)
+        downloads.append(url.path)
+        route.fulfill(status=response.status_code,content_type=response.headers.get("content-type"),body=response.content)
+    page.route("https://reel.test/ffl-vision/**",assets)
     page.goto("https://reel.test/")
     page.add_style_tag(content=Path("reel.css").read_text())
     logo = "data:image/png;base64,"+base64.b64encode(Path("assets/logo.png").read_bytes()).decode()
@@ -132,6 +152,47 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     silent.value.save_as(silent_path)
     decoded=run("-i",silent_path,"-vf","scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
     assert len(decoded)==120*3, len(decoded)
+    # Both inputs append on later picks. Exercise ordering, per-shot trims,
+    # selective removal and real decoded frames on both sides of the reveal.
+    def clear_sequence():
+        while page.locator("[data-remove]").count():
+            page.locator("[data-remove]").first.click()
+        assert page.locator("#export").is_disabled()
+    def add(side, files):
+        page.locator("#"+side).set_input_files(files)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    clear_sequence()
+    for color in ["lime","yellow"]:
+        run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",base/(color+".mp4"))
+    add("before",[base/"before.mp4",base/"lime.mp4"])
+    assert page.locator("#export").is_disabled()
+    page.get_by_role("button",name="Move Before 2 earlier").click()
+    add("after",[base/"after.mp4",base/"lime.mp4"])
+    add("after",base/"yellow.mp4")
+    page.get_by_role("button",name="Remove After 2").click()
+    assert page.locator(".jump span").all_text_contents()==["lime.mp4","before.mp4","after.mp4","yellow.mp4"]
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.evaluate("""()=>{
+      const len=document.querySelector('#len2');len.value=.8;len.dispatchEvent(new Event('input'));
+      if(Math.abs(probe.cut()-2)>.001||Math.abs(probe.end()-4.4)>.001)throw Error("incorrect clip offsets")
+    }""")
+    add("song",base/"input.wav")
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print("Multi-clip",page.locator("#status").inner_text())
+    assert page.locator("#download").is_visible()
+    with page.expect_download() as multi:
+        page.locator("#download").click()
+    path=base/multi.value.suggested_filename
+    multi.value.save_as(path)
+    green,red,blue,yellow,outro=[pixel(t) for t in (.32,1.37,2.61,3.85,5.43)]
+    print("Sequence colors",green,red,blue,yellow,outro)
+    assert green[1]>200 and green[0]<40 and red[0]>200 and red[1]<40
+    assert blue[2]>200 and yellow[0]>200 and yellow[1]>200 and yellow[2]<40
+    assert min(outro)>5 and max(outro)<100
+    assert len(run("-i",path,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-"))>=5.8*96000
+    page.locator("#remove").click()
+    clear_sequence()
     # Only the late window of the after clip matches the before frame.
     pattern="drawgrid=w=48:h=72:t=5:c=white"
     for name,seconds in [("before",1.2),("after",3.6)]:
@@ -149,6 +210,50 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert float(page.locator("#in1").input_value())>1.5
     page.locator("#undoCut").click()
     assert float(page.locator("#in1").input_value())==0
+    assert not downloads
+    # A background pattern has no isolated face and must fall back safely.
+    def spin_preview():
+        page.locator('[data-look="8"]').click()
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+        print("Mask result",page.locator("#status").inner_text(),page.locator("#styleHint").inner_text())
+    spin_preview()
+    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
+    assert "Could not isolate" in page.locator("#status").inner_text()
+    clear_sequence()
+    portrait=base/"portrait.mp4"
+    run("-loop","1","-i","/tmp/portrait.jpg","-vf",
+        "scale=330:500:force_original_aspect_ratio=decrease,pad=360:640:(ow-iw)/2:(oh-ih)/2:color=0x182434,drawbox=x=30:y=570:w=55:h=35:c=green:t=fill",
+        "-t","1.2","-r","30","-c:v","libx264","-pix_fmt","yuv420p",portrait)
+    add("before",portrait)
+    add("after",portrait)
+    spin_preview()
+    assert page.locator('[data-look="8"]').get_attribute("aria-pressed")=="true"
+    assert "Head Spin ready" in page.locator("#status").inner_text()
+    requests_before_export=len(downloads)
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert page.locator("#download").is_visible()
+    assert len(downloads)==requests_before_export
+    with page.expect_download() as spin_download:
+        page.locator("#download").click()
+    path=base/"spin.mp4"
+    spin_download.value.save_as(path)
+    def sample(t):
+        return run("-i",path,"-ss",t,"-frames:v","1","-vf","scale=180:320","-pix_fmt","gray","-f","rawvideo","-")
+    a,b=sample(1.06),sample(1.20)
+    assert len(a)==len(b)==180*320
+    changes=[abs(x-y) for x,y in zip(a,b)]
+    still=sum(changes[280*180:])/(40*180)
+    moving=sum(d>18 for d in changes[:260*180])
+    print("Head Spin: changed pixels",moving,"background delta",still)
+    assert moving>140 and still<3
+    # A missing model forces Match cut, with no further upload or API path.
+    page.route("**/selfie.tflite",lambda route: route.fulfill(status=503,body=""))
+    page.locator('[data-look="3"]').click()
+    spin_preview()
+    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
+    assert "could not start" in page.locator("#styleHint").inner_text()
+    client.close()
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
     browser.close()

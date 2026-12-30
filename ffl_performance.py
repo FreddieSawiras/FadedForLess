@@ -27,7 +27,8 @@ async def serve_asset(request):
     cache = "public, max-age=31536000, immutable" if request.query_params.get("v") == version else "no-cache"
     return FileResponse(ASSETS/name, headers={"Cache-Control":cache,"X-Content-Type-Options":"nosniff"})
 
-routes = [Route("/ffl-assets/{name}", serve_asset, methods=["GET","HEAD"])]
+from reel_assets import routes as reel_asset_routes
+routes = [Route("/ffl-assets/{name}", serve_asset, methods=["GET","HEAD"])] + reel_asset_routes
 
 def customer_snapshot(conn):
     """Three fresh queries for the entire owner-only Customers view."""

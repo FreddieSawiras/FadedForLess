@@ -3,7 +3,10 @@ on:
   pull_request:
     paths:
       - 'reel.js'
+      - 'reel_assets.py'
+      - 'head_spin.mjs'
       - 'reel.css'
+      - 'ffl_performance.py'
       - 'tests/test_reel_browser.py'
       - '.github/workflows/reel.yml'
 permissions:
@@ -19,5 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install playwright==1.52.0 imageio-ffmpeg==0.6.0
+      - run: python -m pip install playwright==1.52.0 imageio-ffmpeg==0.6.0 starlette==0.47.3 httpx==0.28.1
+      - name: Fetch MediaPipe test portrait for isolated browser checks
+        run: curl --max-time 30 --retry 2 -fsSL https://storage.googleapis.com/mediapipe-assets/portrait.jpg -o /tmp/portrait.jpg
       - run: python -u tests/test_reel_browser.py
