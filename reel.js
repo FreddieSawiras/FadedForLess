@@ -10,7 +10,7 @@ export default function mount({parentElement, data}) {
  const fps=30, outro=1.6;
  const range=(name,label,min,max,value,step=.01)=>`<label class="control">${label}<output id="${name}Val"></output>
    <input type="range" id="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
- const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn'];
+ const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn','Head Spin'];
  const styleButtons=(lo,hi)=>styles.slice(lo,hi).map((name,j)=>`<button data-look="${lo+j}" aria-pressed="${lo+j===0}">${name}</button>`).join('');
  const upload=(id,label,type)=>`<label class="upload"><b>${label}</b><span id="${id}Name">${type==='video'?'Add videos':'Choose audio'}</span><input id="${id}" type="file" ${type==='video'?'multiple':''} accept="${type}/*"></label>`;
  root.innerHTML=`
@@ -37,7 +37,7 @@ export default function mount({parentElement, data}) {
      </div>
     </div>
     <div class="pair auto"><button id="director" disabled>Auto Cut</button><button id="undoCut" hidden>Undo cut</button></div>
-    <div class="looks">${styleButtons(0,4)}</div>
+    <div class="looks">${styleButtons(0,4)}${styleButtons(8,9)}</div>
     <p id="styleHint"></p>
     <button id="preview" disabled>Preview transition</button>
     <details><summary>Classic transitions &amp; timing</summary>
@@ -85,6 +85,7 @@ export default function mount({parentElement, data}) {
    for(const c of shots())for(const f of fields)c[f]=read(c,f);
  }
  function listClips(){
+   spin=null;
    layout();
    const list=$('#sequence'), editors=$('#editClips');
    list.replaceChildren();editors.replaceChildren();list.hidden=!shots().length;
@@ -142,7 +143,7 @@ export default function mount({parentElement, data}) {
    'A tight, clean blend for clips from the same angle.'
  ];
  function describe(){
-   $('#styleHint').textContent=descriptions[look]||styles[look]+' · Original timing';
+   $('#styleHint').textContent=look===8?'Keep the entire head in view. The first preview loads a model on this device.':descriptions[look]||styles[look]+' · Original timing';
  }
  describe();
  let playing=false, exporting=false, canceled=false, generation=0, cursor=0, raf=0, logoOK=false;
@@ -158,6 +159,7 @@ export default function mount({parentElement, data}) {
    v.pause();URL.revokeObjectURL(v.src);v.removeAttribute('src');v.load();
  }
  function invalidate(){
+   if(spin&&spin.key!==spinKey())spin=null;
    if(result)URL.revokeObjectURL(result);
    result=null;$('#download').hidden=true;$('#download').removeAttribute('href');
  }
@@ -169,7 +171,7 @@ export default function mount({parentElement, data}) {
    $('#play').textContent='Play';
  }
  root.dispose=()=>{
-   document.removeEventListener('visibilitychange',visibility);disposed=canceled=true;stop();shots().forEach(c=>release(c.v));invalidate();ac?.close();delete root.dispose;
+   document.removeEventListener('visibilitychange',visibility);disposed=canceled=true;spin=null;stop();shots().forEach(c=>release(c.v));invalidate();ac?.close();delete root.dispose;
  };
  const time=t=>Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
  function tick(t){
@@ -418,14 +420,89 @@ export default function mount({parentElement, data}) {
  };
  // Normalized portrait coordinates shared by preview and full resolution render.
  const W=1080,H=1920;
- function frame(i,t,zoom=1,dx=0,alpha=1,angle=0){
+ function frame(i,t,zoom=1,dx=0,alpha=1,angle=0,target=ctx){
    const c=shotAt(i,t),v=c?.v;if(!v||v.readyState<2)return;
    const u=clamp((t-c.start)/c.len);
    const scale=Math.max(W/v.videoWidth,H/v.videoHeight)*read(c,'zoom')/100*(1+.045*(i?1-u:u));
    const w=v.videoWidth*scale,h=v.videoHeight*scale;
-   ctx.save();ctx.globalAlpha=alpha;
-   ctx.translate(W/2+dx,H/2);ctx.rotate(angle);ctx.scale(zoom,zoom);
-   ctx.drawImage(v,-W/2-(w-W)*read(c,'x')/100,-H/2-(h-H)*read(c,'y')/100,w,h);
+   target.save();target.globalAlpha=alpha;
+   target.translate(W/2+dx,H/2);target.rotate(angle);target.scale(zoom,zoom);
+   target.drawImage(v,-W/2-(w-W)*read(c,'x')/100,-H/2-(h-H)*read(c,'y')/100,w,h);
+   target.restore();
+ }
+ // Freeze one frame on either side of the beat. Run the model only when
+ // the chosen source frames change, never on every render or seek.
+ let spin=null;
+ function spinHalf(){return Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88)}
+ function spinKey(){
+   if(look!==8||!clips[0]||!clips[1])return '';
+   return JSON.stringify([val('pace'),...[0,1].map(i=>[clips[i].src,...fields.map(f=>val(f+i))])]);
+ }
+ function selectLook(n){
+   look=n;describe();invalidate();
+   all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.look===n)));
+ }
+ async function prepareSpin(){
+   if(look!==8||spin?.key===spinKey())return;
+   const key=spinKey();
+   pending=true;controls();
+   status('Preparing Head Spin on this device…');
+   let timeout;
+   try{
+     const shots=await Promise.all([0,1].map(async i=>{
+       const t=cut()+(i?1:-1)*spinHalf()*.87;
+       await seek(i,t);
+       const c=document.createElement('canvas');c.width=W;c.height=H;
+       frame(i,t,1,0,1,0,c.getContext('2d',{alpha:false}));
+       return c;
+     }));
+     if(disposed||exporting&&canceled)return;
+     const work=import(new URL('/ffl-vision/v1/head_spin.mjs',location.origin).href)
+       .then(m=>m.prepare(shots));
+     const layers=await Promise.race([work,new Promise((_,reject)=>{
+       timeout=setTimeout(()=>reject(Error('Local segmentation timed out')),45000);
+     })]);
+     if(disposed||exporting&&canceled)return;
+     if(layers){
+       spin={key,layers};
+       status('Head Spin ready.');
+     }else{
+       selectLook(3);
+       $('#styleHint').textContent='Using Match cut. Try two shots with one fully visible head at a similar angle and size.';
+       status('Could not isolate both heads reliably.');
+     }
+   }catch(err){
+     if(!disposed&&!(exporting&&canceled)){
+       console.warn('Head Spin unavailable:',err.message);
+       selectLook(3);
+       $('#styleHint').textContent='Using Match cut. The local model could not start. Check your connection and browser support.';
+       status('Head Spin unavailable on this device.');
+     }
+   }finally{
+     clearTimeout(timeout);pending=false;controls();
+   }
+ }
+ function headSpin(t,k){
+   const side=Number(k>=0);
+   frame(side,t);
+   if(!spin)return;
+   const [a,b]=spin.layers;
+   const amount=smooth((1-Math.abs(k))/.22);
+   const phase=smooth((k+.84)/1.68),blend=smooth((phase-.40)/.20);
+   // The plate never rotates. Ease into the second background only at landing.
+   ctx.save();
+   ctx.globalAlpha=amount;ctx.drawImage(a.photo,0,0,W,H);
+   ctx.globalAlpha=amount*smooth((k-.45)/.33);ctx.drawImage(b.photo,0,0,W,H);
+   const lift=Math.sin(Math.PI*phase);
+   ctx.translate(a.x+(b.x-a.x)*phase,a.y+(b.y-a.y)*phase-70*lift);
+   ctx.rotate(phase*2*Math.PI);
+   ctx.scale(1+.12*lift,1+.12*lift);
+   function draw(part,opacity){
+     if(opacity<=0)return;
+     ctx.globalAlpha=amount*opacity;
+     ctx.drawImage(part.head,-part.w/2,-part.h/2,part.w,part.h);
+   }
+   draw(a,1-smooth((blend-.5)*2));draw(b,smooth(blend*2));
    ctx.restore();
  }
  function mark(u){
@@ -450,8 +527,8 @@ export default function mount({parentElement, data}) {
  // Both videos run across the join. Integrate an eased rate curve so speed
  // changes never move the beat, shorten the timeline or leave a frozen edge.
  function overlap(){
-   if(look>=4)return 0;
-   return Math.min(val('pace')*(look===3 ? .09 : .19),main(0).len*.16,main(1).len*.16);
+   if(look>=4&&look!==8)return 0;
+   return Math.min(val('pace')*(look===3||look===8 ? .09 : .19),main(0).len*.16,main(1).len*.16);
  }
  function motion(i,t){
    const c=shotAt(i,t),len=c.len;
@@ -529,6 +606,7 @@ export default function mount({parentElement, data}) {
    const i=Number(t>=cut()), half=Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88);
    const k=(t-cut())/half, power=(1-clamp(Math.abs(k)))**2;
    if(!power)frame(i,t);
+   else if(look===8)headSpin(t,k);
    else if(look<4)reveal(t,k);
    else if(look===4){
      frame(i,t,1+.58*power,0,1,(i?-1:1)*.055*power);
@@ -661,6 +739,8 @@ export default function mount({parentElement, data}) {
    $('#play').textContent='Pause';
    try{
      if(audio)await context().resume();
+     await prepareSpin();
+     if(id!==generation)return;
      // Prime subsequent shots at their trim points before starting the clock.
      await Promise.all(groups.flatMap((group,i)=>group.map(c=>
        c===shotAt(i,from)?seek(i,from):c.start>from&&c.start<to?seekAt(c.v,read(c,'in')):null)));
@@ -707,8 +787,7 @@ export default function mount({parentElement, data}) {
  $('#preview').onclick=()=>preview(Math.max(0,cut()-1.25),Math.min(end(),cut()+1.45));
  $('#position').oninput=e=>scrub(+e.target.value);
  for(const btn of all('[data-look]'))btn.onclick=()=>{
-   stop();look=+btn.dataset.look;describe();invalidate();
-   all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
+   stop();selectLook(+btn.dataset.look);
    if(ready())$('#preview').click();
  };
  $('#sync').onclick=()=>{
@@ -898,8 +977,9 @@ export default function mount({parentElement, data}) {
    stop();invalidate();exporting=true;canceled=false;controls();$('#progress').value=0;
    canvas.width=val('quality');canvas.height=canvas.width*16/9;
    try{
-     status('Rendering frames… Keep this tab open.');
      if(audio)await context().resume();
+     await prepareSpin();check();
+     status('Rendering frames… Keep this tab open.');
      let blob;
      try{blob=await encode()}catch(e){check();if(e.message.includes('decode this clip'))throw e;console.warn('Switching to live capture:',e.name)}
      check();const recorded=!blob;if(recorded)blob=await recordLive();check();
