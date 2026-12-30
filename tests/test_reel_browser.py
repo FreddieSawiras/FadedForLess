@@ -161,6 +161,109 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     def add(side, files):
         page.locator("#"+side).set_input_files(files)
         page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    # Check all four full previews and store the sound from our earlier
+    # synthetic red-to-blue export. Its known visual cut and impulse coincide.
+    def pick(index):
+        button=page.locator(f'[data-look="{index}"]')
+        button.click()
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+        assert button.get_attribute("aria-pressed")=="true"
+        assert page.locator("#play").inner_text()=="Pause"
+    assert page.locator(".recipe").count()==4
+    for index,cut_frame,total,title in [(9,325,579,"Give Me 10"),(10,231,370,"You’re not ugly"),
+                                         (11,130,326,"Power of a haircut✅"),(12,216,439,"The Brazilian burst 🇧🇷 >>>")]:
+        pick(index)
+        assert abs(page.evaluate("probe.cut()")*30-cut_frame)<.001
+        assert abs(page.evaluate("probe.end()")*30-total)<.001
+        assert title in page.locator("#captionFields textarea").first.input_value()
+        if index==10:
+            assert "The wrong barber" in page.locator("#captionFields textarea").last.input_value()
+        assert not page.locator("#mix").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.evaluate("""()=>{
+          const {motion,cut,end}=probe;
+          for(const i of [0,1]){
+            let last=0;
+            for(let t=0;t<=end()+.05;t+=.02){
+              const {position}=motion(i,t);
+              if(position<last-.0001||position>1.201)throw Error("bad preset timing");
+              last=position;
+            }
+          }
+        }""")
+        page.wait_for_timeout(100)
+    add("reference",path)
+    print("Preset cue",page.locator("#refNote").inner_text())
+    assert "Estimated reveal" in page.locator("#refNote").inner_text()
+    assert page.locator("#track3").inner_text()=="Saved sound"
+    assert abs(page.evaluate("probe.cut()")-1.2)<.12
+    pick(10)
+    assert not page.locator("#mix").is_visible()
+    pick(12)
+    assert page.locator("#mix").is_visible()
+    assert page.locator("#fx").input_value()=="clean"
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    with page.expect_download() as rendered:
+        page.locator("#download").click()
+    remix=base/"preset.mp4"
+    rendered.value.save_as(remix)
+    sound=run("-i",remix,"-map","0:a","-ac","1","-ar","48000","-f","s16le","-")
+    pulse=next(j for j,v in enumerate(memoryview(sound).cast("h")) if abs(v)>2000)/48000
+    assert abs(pulse-page.evaluate("probe.cut()"))<.15
+    # White text over red in the first frames, gone by the after shot.
+    def bright_pixels(at):
+        pixels=run("-i",remix,"-ss",at,"-frames:v","1","-vf","crop=720:176:0:352","-pix_fmt","gray","-f","rawvideo","-")
+        assert len(pixels)==720*176
+        return sum(v>195 for v in pixels)
+    initial,later=bright_pixels(.1),bright_pixels(1.8)
+    print("Caption brightness at original export resolution",initial,later)
+    assert initial>300 and later==0
+    page.locator("#captions summary").click()
+    page.locator("#captionFields textarea").fill("Your custom caption")
+    assert not page.locator("#download").is_visible()
+    pick(9)
+    pick(12)
+    assert page.locator("#captionFields textarea").input_value()=="Your custom caption"
+    # Remount to confirm the saved per-style track survives leaving the page.
+    page.evaluate("document.querySelector('#reel').dispose()")
+    page.reload()
+    page.add_style_tag(content=Path("reel.css").read_text())
+    page.add_script_tag(content=script)
+    page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
+    page.wait_for_function("()=>document.querySelector('#track3').textContent==='Saved sound'")
+    for side in ["before","after"]:
+        add(side,base/(side+".mp4"))
+    page.wait_for_function("()=>!document.querySelector('#play').disabled")
+    pick(12)
+    assert page.locator("#mix").is_visible()
+    page.locator("#refSetup summary").click()
+    page.locator("#forgetSound").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert not page.locator("#mix").is_visible()
+    assert page.locator("#track3").inner_text()=="Add sound once"
+    page.locator('[data-look="0"]').click()
+    page.select_option("#quality","720")
+    # Use synthetic sound and pictures exclusively. Direct import works
+    # before choosing a preset, in arbitrary order, and ignores unknown clips.
+    files=[]
+    for name,frames in [("Brazilian burstfade",439),("Power of a haircut!",326),
+                        ("I really love these big chops",579),("He hadn't been in a chair",370)]:
+        mp4=base/(name+".mp4")
+        run("-f","lavfi","-i","color=black:s=64x64:r=30","-f","lavfi","-i","anullsrc=r=48000:cl=mono",
+            "-t",frames/30,"-c:v","libx264","-c:a","aac",mp4)
+        files.append(mp4)
+    add("referenceBatch",files+[base/"before.mp4"])
+    print("Batch",page.locator("#batchNote").inner_text())
+    assert page.locator(".recipe.saved").count()==4
+    for index,frame in enumerate([325,231,130,216],9):
+        pick(index)
+        assert abs(page.evaluate("probe.cut()")*30-frame)<.001
+        assert "Reveal at" in page.locator("#refNote").inner_text()
+        assert page.locator("#start").input_value()=="0"
+    page.locator('[data-look="0"]').click()
+    assert abs(page.evaluate("probe.end()")-2.4)<.01
+    print("All four one-tap presets, captions, batch import, timing and deletion passed.")
     clear_sequence()
     for color in ["lime","yellow"]:
         run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",base/(color+".mp4"))
