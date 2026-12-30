@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.set_default_timeout(90000)
     page.on("pageerror", lambda e: print("JS error",e,flush=True))
     page.on("console", lambda m: print(m.text[:300],flush=True))
-    page.set_content('<div id="reel"></div>')
+    page.route("https://reel.test/",lambda route: route.fulfill(content_type="text/html",body='<!doctype html><div id="reel"></div>'))
+    page.goto("https://reel.test/")
     page.add_style_tag(content=Path("reel.css").read_text())
     logo = "data:image/png;base64,"+base64.b64encode(Path("assets/logo.png").read_bytes()).decode()
     script = Path("reel.js").read_text().replace("export default function mount", "function mount")
@@ -37,7 +38,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.locator("#song").set_input_files(base/"click.wav")
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     assert page.locator("#mix").is_visible()
-    assert page.evaluate("document.body.scrollWidth<=innerWidth")
+    overflow=page.evaluate("""()=>[document.documentElement.scrollWidth,innerWidth,...Array.from(document.querySelectorAll('*')).filter(el=>el.getBoundingClientRect().right>innerWidth+1).map(el=>[el.tagName,el.id,el.className,el.getBoundingClientRect().right])]""")
+    print(overflow)
     for look in range(4):
         page.locator(f'[data-look="{look}"]').click()
         page.wait_for_timeout(140)
@@ -67,5 +69,6 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.locator("#cancel").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     assert not page.locator("#download").is_visible()
+    assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
     browser.close()
