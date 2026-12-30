@@ -50,6 +50,52 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
     assert page.locator("#newEdit").is_hidden()
     page.evaluate("()=>{window.hostCleanup=document.querySelector('#reel').dispose}")
+    # Reproduce two before shots followed by seven longer after shots.
+    # Sample the real preview separately from the frame-by-frame MP4.
+    colors=["red","lime","blue","yellow","cyan","magenta","red","lime","blue"]
+    files=[]
+    for j,color in enumerate(colors):
+        src=base/f"angle-{j}.mp4"
+        run("-f","lavfi","-i",f"color={color}:s=180x320:r=30:d=3","-c:v","libx264","-pix_fmt","yuv420p",src)
+        files.append(src)
+    for side,items in [("before",files[:2]),("after",files[2:])]:
+        page.locator("#"+side).set_input_files(items)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    page.select_option("#quality","720")
+    page.locator('[data-look="11"]').click()
+    page.wait_for_function("()=>document.querySelector('#play').textContent==='Pause'")
+    samples=page.evaluate("""async()=>{
+      const canvas=document.querySelector('#frame'), ctx=canvas.getContext('2d');
+      const samples=[];
+      while(document.querySelector('#play').textContent==='Pause'){
+        await new Promise(requestAnimationFrame);
+        const t=+document.querySelector('#position').value;
+        if(t>.04 && t<probe.end()-.25){
+          samples.push([t,...ctx.getImageData(270,480,1,1).data.slice(0,3)]);
+        }
+      }
+      return samples;
+    }""")
+    order=[4,2,1,6,3,5,4,2,1]
+    def color_code(rgb):
+        return sum(bit for bit,v in zip([4,2,1],rgb) if v>128)
+    def sequence(samples):
+        return [v for j,v in enumerate(samples) if not j or samples[j-1]!=v]
+    preview=[color_code(s[1:]) for s in samples]
+    print("Nine-shot preview",len(samples),"samples",preview.count(0),"black",sequence(preview)[:30])
+    assert sequence(preview)==order
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    with page.expect_download() as montage:
+        page.locator("#download").click()
+    output=base/"nine.mp4"
+    montage.value.save_as(output)
+    rgb=run("-i",output,"-vf","crop=32:32,scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
+    frames=[color_code(rgb[j:j+3]) for j in range(0,318*3,3)]
+    print("Nine-shot export",len(frames),"frames",frames.count(0),"black",sequence(frames)[:30])
+    assert sequence(frames)==order
+    page.locator("#newEdit summary").click()
+    page.locator("#resetReel").click()
     for name,color in [("before","red"),("after","blue")]:
         clip = base/(name+".mp4")
         run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",clip)
