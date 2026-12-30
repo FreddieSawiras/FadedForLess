@@ -170,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         button.click()
         page.wait_for_function("()=>!document.querySelector('#settings').disabled")
         assert button.get_attribute("aria-pressed")=="true"
-        assert page.locator("#play").inner_text()=="Pause"
+        assert page.locator("#play").inner_text()=="Pause", (index,page.locator("#status").inner_text())
     assert page.locator(".recipe").count()==4
     for index,cut_frame,total,title in [(9,325,579,"Give Me 10"),(10,231,370,"You’re not ugly"),
                                          (11,130,326,"Power of a haircut✅"),(12,216,439,"The Brazilian burst 🇧🇷 >>>")]:
