@@ -67,8 +67,8 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const a=d.pending;
  const justBooked=d.message==='Appointment booked.';
  const pending=()=>`<main class="wrap narrow">
- ${justBooked?`<div class="celebrate" role="status">${icon('check')}<div><strong>Appointment booked!</strong><small>${names[a.service]} · ${visitDate(a)}</small></div></div>`:''}
- <div class="eyebrow">${shine} ${a.checked?'Appointment history':a.date<d.today?'Awaiting check-off':'Upcoming'} · Confirmed</div><h2>${a.checked?'Visit details':'You’re booked'}</h2>
+ ${justBooked?`<div class="celebrate" role="status"><span class="seal" aria-hidden="true"><svg viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="40" cy="40" r="33" pathLength="100" stroke-width="3" transform="rotate(-90 40 40)"/><path d="M24 41l11 11 22-25" pathLength="100" stroke-width="6"/></svg>${shine}${shine}</span><div><strong>Appointment booked!</strong><small>${names[a.service]} · ${visitDate(a)}</small></div></div>`:''}
+ ${justBooked?'':`<div class="eyebrow">${shine} ${a.checked?'Appointment history':a.date<d.today?'Awaiting check-off':'Upcoming'} · Confirmed</div><h2>${a.checked?'Visit details':'You’re booked'}</h2>`}
  <section class="ticket"><h3>${fmt(a.date,{weekday:'long',month:'short',day:'numeric'})}</h3><p>${esc(a.time)} ET · ${duration[a.service]}</p><div class="split"><strong>${esc(a.name||names[a.service])}</strong><b>${charge(a)}</b></div>
  ${a.credit?`<p>${money(a.credit)} referral credit applied</p>`:''}
  ${a.notes?`<p class="visit-note">${esc(a.notes)}</p>`:''}
@@ -97,6 +97,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
     return `<main class="wrap booking"><div class="title"><h2>${d.moving?'Change time':'Book a cut'}</h2><button data-do="refresh" aria-label="Refresh availability">${icon('reload')} Refresh</button></div>
     <div class="layout"><div>
     ${d.moving?`<p>${names[service]} · Currently ${fmt(a.date)}, ${esc(a.time)} ET</p><button class="outline" data-do="back">Keep current time</button>`:`<div class="services-pick">${names.map((s,i)=>`<button data-service="${i}"><strong>${s}</strong><small>${duration[i]} · ${d.free?'Free':money(costs[i])}</small>${icon('check')}</button>`).join('')}</div>`}
+    <div id="quick"></div>
     <div class="title dates-title"><h3>Available days</h3><label>${icon('calendar')} Calendar<input type="date" aria-label="Jump to date" min="${d.today}"></label></div>
     <div id="dates"></div><div id="times"></div>
     </div><aside><h3>${d.moving?'New time':'Your cut'}</h3><div id="summary" aria-live="polite"></div>
@@ -115,9 +116,37 @@ export default function({parentElement, data:d, setTriggerValue}) {
       <div class="split total"><strong>Total</strong><b>${money(total())}</b></div>`;
     $('#submit').innerHTML=`<button class="pill" data-do="submit" ${ready?'':'disabled'}>${!ready?'Select a time':guest?'Sign in to book':d.moving?'Save new time':'Confirm appointment'} ${icon('arrow')}</button>`;
  }
+ function quickPicks(keys){
+    const picks=[];
+    const last=d.customer&&!d.moving&&d.history?.find(v=>v.checked&&v.status==='Confirmed'&&v.date<=d.today);
+    const usual=last?d.times.indexOf(last.time):-1;
+    const weekday=last?dt(last.date).getDay():-1;
+    function find(label,match){
+      for(const date of keys){
+        const dow=dt(date).getDay();
+        const index=d.slots[service][date].find(i=>
+          !(d.moving&&date===a.date&&d.times[i]===a.time)&&
+          !picks.some(p=>p.date===date&&p.index===i)&&match(dow,i));
+        if(index!==undefined){picks.push({label,date,index});return}
+      }
+    }
+    find('Soonest',()=>true);
+    if(usual>=0)find('Like last time',(dow,i)=>dow===weekday&&i===usual);
+    find('After school',(dow,i)=>dow>0&&dow<6&&i>=30&&i<36);
+    find('Weekend',dow=>dow===6||dow===0);
+    if(picks.length<3)find('Evening',(_,i)=>i>=36);
+    if(!picks.length)return '';
+    return `<div class="quick-label">${shine} Quick picks <span>Eastern time</span></div>
+      <div class="quick-grid">${picks.map(p=>`<button data-pick="${p.date}" data-index="${p.index}" aria-pressed="${p.date===day&&p.index===slot}">
+        <span>${p.label}</span><strong>${esc(d.times[p.index])}</strong><small>${fmt(p.date)}</small></button>`).join('')}</div>`;
+ }
+ function syncPicks(){
+    root.querySelectorAll('[data-pick]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.pick===day&&+b.dataset.index===slot));
+ }
  function draw(){
     const keys=openings();
     root.querySelectorAll('[data-service]').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.service===service));
+    $('#quick').innerHTML=quickPicks(keys);
     const batch=keys.slice(offset,offset+5);
     $('#dates').innerHTML=keys.length?`<div class="days"><button aria-label="Earlier days" data-days="-5" ${!offset?'disabled':''}>${icon('prev')}</button>${batch.map(k=>`<button aria-pressed="${day===k}" data-date="${k}" aria-label="${fmt(k)}"><small>${fmt(k,{weekday:'short'})}</small><b>${dt(k).getDate()}</b><small>${fmt(k,{month:'short'})}</small></button>`).join('')}<button data-days="5" aria-label="Later days" ${keys.length<=offset+5?'disabled':''}>${icon('next')}</button></div>`:'<p>No openings for this cut in the next 60 days. Check back later.</p>';
     $('#times').innerHTML=day?`<div class="title"><h3>${fmt(day)}</h3><span>Eastern time</span></div><div class="slots">${times().map(t=>`<button data-slot="${t}" aria-pressed="${slot===t}">${d.times[t]}</button>`).join('')}</div>`:'';
@@ -146,7 +175,7 @@ export default function({parentElement, data:d, setTriggerValue}) {
  const first=!store('opened');
  store('opened',true);
  root.removeAttribute('aria-busy');
- root.innerHTML=`<div class="progress" hidden></div>${first?`<div class="splash">${logo}</div>`:''}${head}<div class="notice wrap" role="status" hidden></div>${content}${content?footer:''}`;
+ root.innerHTML=`<div class="progress" hidden></div>${first&&!justBooked?`<div class="splash">${logo}</div>`:''}${head}<div class="notice wrap" role="status" hidden></div>${content}${content?footer:''}`;
  root._bookingPin?.disconnect();
  if(page!==bookPage && typeof IntersectionObserver!=='undefined'){
     const pin=$('.floating');
@@ -195,8 +224,17 @@ export default function({parentElement, data:d, setTriggerValue}) {
       if(t.date||t.days)$(t.date?'[data-date][aria-pressed=true]':'[data-days="'+t.days+'"]:not(:disabled)')?.focus({preventScroll:true});
       return
     }
+    if(t.pick){
+      const index=Number(t.index);
+      if(!d.slots[service][t.pick]?.includes(index))return;
+      slot=index;selectDay(t.pick);save();notice('');draw();
+      $('#submit button').focus({preventScroll:true});
+      $('aside').scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+      return
+    }
     if(t.slot!==undefined){
-      slot=+t.slot;save();
+
+      slot=+t.slot;save();syncPicks();
       root.querySelectorAll('[data-slot]').forEach(el=>el.setAttribute('aria-pressed',el===b));
       summary();
       if(matchMedia('(max-width:760px)').matches)$('aside').scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
