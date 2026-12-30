@@ -21,7 +21,8 @@ def run(*args):
 
 with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     base = Path(tmp)
-    browser = pw.chromium.launch(channel="chrome", args=["--autoplay-policy=no-user-gesture-required"])
+    browser = pw.chromium.launch(channel="chrome", args=["--autoplay-policy=no-user-gesture-required",
+                             "--use-gl=angle","--use-angle=swiftshader"])
     page = browser.new_page(viewport={"width":375,"height":812})
     page.set_default_timeout(90000)
     page.on("pageerror", lambda e: print("JS error",e,flush=True))
@@ -246,6 +247,12 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     moving=sum(d>18 for d in changes[:260*180])
     print("Head Spin: changed pixels",moving,"background delta",still)
     assert moving>140 and still<3
+    # A missing model forces Match cut, with no further upload or API path.
+    page.route("**/selfie.tflite",lambda route: route.fulfill(status=503,body=""))
+    page.locator('[data-look="3"]').click()
+    spin_preview()
+    assert page.locator('[data-look="3"]').get_attribute("aria-pressed")=="true"
+    assert "could not start" in page.locator("#styleHint").inner_text()
     client.close()
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
