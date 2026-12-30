@@ -10,12 +10,21 @@ export default function mount({parentElement, data}) {
  const fps=30, outro=1.6;
  const range=(name,label,min,max,value,step=.01)=>`<label class="control">${label}<output id="${name}Val"></output>
    <input type="range" id="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+ // Timings are measured in frames on the four 30 fps source edits.
  const presets=[
-   {id:'chop',name:'Big Chop',detail:'Slow build · beat drop',pace:.55,ramp:.28,fx:'rise',before:3,after:4.5},
-   {id:'impact',name:'Power Cut',detail:'Velocity · bass shake',pace:.8,ramp:.60,fx:'tape',before:1.8,after:3.4},
-   {id:'cinema',name:'Comeback',detail:'Blackout · slow reveal',pace:1.1,ramp:.24,fx:'room',before:3.5,after:5},
-   {id:'match',name:'Same Angle',detail:'Matched framing · clean cut',pace:.35,ramp:.04,fx:'clean',before:2.1,after:3.2},
-   {id:'burst',name:'Burst Fade',detail:'Whip blur · smooth finish',pace:.65,ramp:.49,fx:'rise',before:2.4,after:4}
+   {id:'chop',name:'Big Chop',detail:'Tilt & snap · 19.3s',pace:.4,ramp:.14,frames:579,reveal:325,
+    bytes:3712859,file:/^I really love these big chops/i,
+    titles:[{text:'“Give Me 10\nYears Back”',x:.69,y:.24,size:104,width:.48,until:177}]},
+   {id:'cinema',name:'Comeback',detail:'Two-part reveal · 12.3s',pace:.3,ramp:0,frames:370,reveal:231,
+    bytes:1876140,file:/^He hadn.t been in a chair/i,
+    titles:[{text:'You’re not ugly',x:.5,y:.228,size:106,width:.84,until:217},
+            {text:'You just have\nThe wrong barber',x:.5,y:.155,size:65,width:.8}]},
+   {id:'match',name:'Power of a Haircut',detail:'Match cut · 10.9s',pace:.3,ramp:0,frames:326,reveal:130,
+    bytes:1200961,file:/^Power of a haircut/i,
+    titles:[{text:'Power of a haircut✅',x:.5,y:.18,size:58,width:.88}]},
+   {id:'burst',name:'Brazilian Burst',detail:'Detail cuts · 14.6s',pace:.3,ramp:0,frames:439,reveal:216,
+    bytes:1933138,file:/^Brazilian burstfade/i,
+    titles:[{text:'The Brazilian burst 🇧🇷 >>>',x:.55,y:.34,size:48,width:.63,until:49}]}
  ];
  const preset=()=>presets[look-9];
  const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn','Head Spin'];
@@ -38,7 +47,15 @@ export default function mount({parentElement, data}) {
      <div class="looks">${presets.map((p,j)=>`<button data-look="${j+9}" class="recipe" aria-pressed="false" disabled>
        <b><i>0${j+1}</i> ${p.name}</b><span>${p.detail}</span><small id="track${j}">Use current audio</small>
      </button>`).join('')}</div>
+     <label class="upload"><b>Import the four sounds</b>
+       <span id="batchNote" role="status">Select the four original MP4s once, in any order</span>
+       <input id="referenceBatch" type="file" multiple accept="video/mp4,.mp4">
+     </label>
      <div id="referenceBox" hidden>
+       <details id="captions"><summary>Edit captions</summary>
+         <p>Clear the text to hide a caption.</p>
+         <div id="captionFields"></div>
+       </details>
        <p id="refNote" role="status"></p>
        <details id="refSetup"><summary>Preset sound</summary>
          <p>Choose a reference MP4 or song you have permission to use. Only its audio and reveal time are saved in this browser. Any speech in the track stays in the mix.</p>
@@ -102,14 +119,15 @@ export default function mount({parentElement, data}) {
  // and shot matching always operate on precisely that pair.
  const groups=[[],[]], labels=['Before','After'];
  const shots=()=>groups.flat();
- const cut=()=>groups[0].reduce((total,c)=>total+c.len,0);
- const end=()=>groups[1].reduce((total,c)=>total+c.len,cut());
+ const span=c=>c.target??c.len;
+ const cut=()=>groups[0].reduce((total,c)=>total+span(c),0);
+ const end=()=>groups[1].reduce((total,c)=>total+span(c),cut());
  const length=()=>end()+outro;
  const main=i=>i?groups[1][0]:groups[0].at(-1);
  function layout(){
    let at=0;
    for(const c of shots()){
-     c.start=at;at+=c.len;c.stop=at;
+     c.start=at;at+=span(c);c.stop=at;
    }
  }
  function shotAt(i,t){
@@ -166,7 +184,7 @@ export default function mount({parentElement, data}) {
    });
  }
  function showClip(c){
-   scrub(c.start+c.len/2);
+   scrub(c.start+span(c)/2);
    if(matchMedia('(max-width:700px)').matches)$('.monitor').scrollIntoView({block:'center'});
  }
  let look=0, audio=null, ac=null, sound=null, result=null, pending=false, disposed=false;
@@ -350,11 +368,15 @@ export default function mount({parentElement, data}) {
    }
    return Math.max(.5,(lo+hi)/2);
  }
- async function readReference(file){
+ function identify(file){
+   if(!/\.mp4$/i.test(file.name))return;
+   return presets.find(p=>p.bytes===file.size)||presets.find(p=>p.file.test(file.name));
+ }
+ async function readReference(file,profile){
    if(file.size>60000000)throw Error('Choose a file under 60 MB.');
    const video=file.type.startsWith('video/')||/\.(mov|mp4|webm|m4v)$/i.test(file.name);
-   let at=null;
-   if(video){
+   let at=profile?profile.reveal/fps:null;
+   if(video&&!profile){
      const ref=await loadClip(file,0);
      if(!ref)return;
      try{
@@ -367,9 +389,10 @@ export default function mount({parentElement, data}) {
    status('Reading the soundtrack…');
    const buf=await context().decodeAudioData(await file.arrayBuffer());
    if(buf.duration<.55)throw Error('This soundtrack is too short.');
-   const count=Math.min(buf.length,Math.round(30*buf.sampleRate));
+   if(profile&&Math.abs(buf.duration-profile.frames/fps)>.35)throw Error('Check the original MP4 length.');
+   const count=Math.min(buf.length,Math.round((profile?profile.frames/fps:30)*buf.sampleRate));
    const channels=Array.from({length:Math.min(2,buf.numberOfChannels)},(_,i)=>buf.getChannelData(i).slice(0,count));
-   return {channels,rate:buf.sampleRate,at:at&&at<buf.duration-.25?at:null};
+   return {channels,rate:buf.sampleRate,original:!!profile,at:at&&at<buf.duration-.25?at:null};
  }
  function installTrack(buf,name,start=0){
    mixCache=null;audio=buf;
@@ -386,6 +409,7 @@ export default function mount({parentElement, data}) {
    $('#fx').value=custom.fx;$('#pace').value=custom.pace;
    for(const [c,values] of custom.clips){
      if(!shots().includes(c))continue;
+     delete c.target;
      $('#len'+c.key).value=values.len;trim(c);
      for(const f of ['in','x','y','zoom'])$('#'+f+c.key).value=values[f];
    }
@@ -405,7 +429,8 @@ export default function mount({parentElement, data}) {
    $('#refSetup').open=!record&&!audio;
    $('#undoAlign').hidden=$('#undoCut').hidden=true;
    $('#pace').value=p.pace;
-   $('#fx').value=record?'clean':p.fx;
+   $('#fx').value='clean';
+   captionControls(p);
    cue=record?.at??null;
    if(record){
      const {channels,rate}=record;
@@ -413,21 +438,25 @@ export default function mount({parentElement, data}) {
      channels.forEach((ch,i)=>buf.copyToChannel(ch,i));
      installTrack(buf,p.name+' · preset sound');
    }
-   // Preserve multi-shot edits. With a single pair, match the reference
-   // duration when possible, leaving room for the FFL outro.
-   if(shots().length===2){
-     for(const i of [0,1]){
-       const clip=main(i);
-       const desired=cue===null?(i?p.after:p.before):(i?audio.duration-cue-outro:cue);
-       const room=clip.v.duration-read(clip,'in');
+   // Timeline spans are independent of source trims. Spread a montage
+   // proportionally over its side of the reference, retaining shot order.
+   for(const i of [0,1]){
+     const fixed=cue===null||record?.original;
+     const desired=fixed?(i?p.frames-p.reveal:p.reveal)/fps:(i?audio.duration-cue-outro:cue);
+     const group=groups[i];
+     if(group.length===1){
+       const clip=main(i),room=clip.v.duration-read(clip,'in');
        $('#len'+i).value=clamp(desired,.5,Math.min(12,room));
        trim(clip);
      }
+     const total=group.reduce((sum,c)=>sum+c.len,0);
+     if(fixed)for(const c of group)c.target=desired*c.len/total;
    }
+   layout();
    if(cue!==null)fitCue();else if(audio)sync();
    $('#refNote').textContent=record?
      (temporary.has(p.id)?'Session only. Browser storage unavailable. ':'Saved on this device. ')+
-     (cue===null?'Using beat sync.':('Estimated reveal at '+cue.toFixed(2)+'s.'))+
+     (cue===null?'Using beat sync.':((record.original?'Reveal at ':'Estimated reveal at ')+cue.toFixed(2)+'s.'))+
      (cue!==null&&cut()>cue+.03?' Shorten Before for a closer match.':''):
      audio?'Playing with your current track.':'Silent preview. Add a reference below to keep its sound for future edits.';
    badges();update();
@@ -442,17 +471,18 @@ export default function mount({parentElement, data}) {
      await loadedSounds;
      let record=temporary.get(id);
      if(action==='put'){
-       record=await readReference(file);
+       const profile=identify(file);
+       if(profile&&profile.id!==id){status('Choose '+profile.name+' to save this sound.');return}
+       record=await readReference(file,profile);
        if(!record||disposed)return;
-       try{await library('put',id,record);saved.add(id);temporary.delete(id)}
-       catch{temporary.set(id,record)}
+       await saveRecord(id,record);
      }else if(action==='delete'){
        if(saved.has(id))await library('delete',id);
        saved.delete(id);temporary.delete(id);record=null;
      }else if(!record&&saved.has(id))record=await library('get',id);
      if(disposed)return;
      applyRecipe(index,record);
-     if(index===12){
+     if(preset().id==='match'){
        status('Matching the two angles…');
        await Promise.all([seek(0,cut()),seek(1,cut())]);
        if(!disposed)matchFraming();
@@ -464,6 +494,39 @@ export default function mount({parentElement, data}) {
    if(disposed)return;
    hint();preview(0,length());
  }
+ async function saveRecord(id,record){
+   try{await library('put',id,record);saved.add(id);temporary.delete(id)}
+   catch{temporary.set(id,record)}
+ }
+ $('#referenceBatch').onchange=async e=>{
+   const files=Array.from(e.target.files);
+   e.target.value='';
+   if(!files.length||pending||exporting)return;
+   stop();pending=true;controls();
+   const note=$('#batchNote'),done=new Set();
+   try{
+     await context().resume();
+     await loadedSounds;
+     for(const file of files){
+       const p=identify(file);
+       if(!p||done.has(p.id))continue;
+       note.textContent='Importing '+p.name+'…';
+       try{
+         const record=await readReference(file,p);
+         if(disposed)return;
+         await saveRecord(p.id,record);
+         done.add(p.id);badges();
+       }catch{/* Continue with the other references. */}
+     }
+     const skipped=files.length-done.size;
+     note.textContent=done.size+' imported'+(temporary.size?' · Session audio lasts until you leave.':' on this device.')+
+       (skipped?' '+skipped+' skipped. Select original MP4s or add sound inside a preset.':'');
+   }catch{note.textContent='Audio unavailable. Try again.'}
+   finally{pending=false;controls()}
+   if(disposed)return;
+   if(done.has(preset()?.id))await chooseRecipe(look);
+   else hint();
+ };
  $('#reference').onchange=e=>{
    const file=e.target.files[0];e.target.value='';
    if(file&&preset())chooseRecipe(look,'put',file);
@@ -511,7 +574,7 @@ export default function mount({parentElement, data}) {
    if(!logoOK)return status('Waiting for the shop logo. Reload if it does not appear.');
    if(!ready())return status('Add at least one clip to both Before and After.');
    const warnings=[];
-   if(audio&&audio.duration-val('start')<length())warnings.push('Audio ends early. Choose an earlier start or a longer track.');
+   if(audio&&audio.duration-val('start')+.05<(preset()?end():length()))warnings.push('Audio ends early. Choose an earlier start or a longer track.');
    if(shots().some(({v})=>Math.min(v.videoWidth,v.videoHeight*9/16)<val('quality')))warnings.push('Some footage will be enlarged.');
    status(warnings.join(' ')||'Ready to preview · '+length().toFixed(2)+'s');
  }
@@ -649,8 +712,8 @@ export default function mount({parentElement, data}) {
  const W=1080,H=1920;
  function frame(i,t,zoom=1,dx=0,alpha=1,angle=0,target=ctx){
    const c=shotAt(i,t),v=c?.v;if(!v||v.readyState<2)return;
-   const u=clamp((t-c.start)/c.len);
-   const scale=Math.max(W/v.videoWidth,H/v.videoHeight)*read(c,'zoom')/100*(1+.045*(i?1-u:u));
+   const u=clamp((t-c.start)/span(c));
+   const scale=Math.max(W/v.videoWidth,H/v.videoHeight)*read(c,'zoom')/100*(preset()?1:1+.045*(i?1-u:u));
    const w=v.videoWidth*scale,h=v.videoHeight*scale;
    target.save();target.globalAlpha=alpha;
    target.translate(W/2+dx,H/2);target.rotate(angle);target.scale(zoom,zoom);
@@ -932,18 +995,17 @@ export default function mount({parentElement, data}) {
  // Both videos run across the join. Integrate an eased rate curve so speed
  // changes never move the beat, shorten the timeline or leave a frozen edge.
  function overlap(){
-   if(look===12)return Math.min(val('pace')*.16,main(0).len*.14,main(1).len*.14);
    if(look>=4&&look!==8)return 0;
    return Math.min(val('pace')*(look===3||look===8 ? .09 : .19),main(0).len*.16,main(1).len*.16);
  }
  function motion(i,t){
-   const c=shotAt(i,t),len=c.len;
-   if(c!==main(i))return {position:clamp(t-c.start,0,len),rate:1,active:t>=c.start&&t<c.stop};
+   const c=shotAt(i,t),len=span(c),speed=c.len/len;
+   if(c!==main(i))return {position:clamp(t-c.start,0,len)*speed,rate:speed,active:t>=c.start&&t<c.stop};
    const pad=clips[0]&&clips[1]?overlap():0, start=c.start-(i?pad:0);
    const u=clamp((t-start)/(len+pad)), x=i?1-u:u;
    const amount=preset()?.ramp||[.46,.30,.38,.10][look]||0;
    const pos=x-amount*x*(1-x*x);
-   return {position:len*(i?1-pos:pos),rate:(1-amount+3*amount*x*x)*len/(len+pad),
+   return {position:c.len*(i?1-pos:pos),rate:(1-amount+3*amount*x*x)*c.len/(len+pad),
            active:t>=start&&t<start+len+pad};
  }
  function reveal(t,k){
@@ -1002,44 +1064,87 @@ export default function mount({parentElement, data}) {
      ctx.restore();
    }else blend(1+.025*amount);
  }
- // Each preset uses timeline time for identical scrubbing and export.
- // Only the match dissolve samples both clips at once.
+ function captionControls(p){
+   const fields=$('#captionFields');
+   fields.replaceChildren();
+   p.titles.forEach((title,j)=>{
+     const label=document.createElement('label'),input=document.createElement('textarea');
+     label.textContent=j?'After':p.id==='match'?'Whole reel':'Before';
+     input.rows=2;input.maxLength=90;input.value=title.text;
+     input.oninput=()=>{
+       title.text=input.value;
+       invalidate();scrub(j?cut()+.2:0);
+     };
+     label.append(input);fields.append(label);
+   });
+ }
+ // Draw the flag as a vector so Windows exports do not show "BR".
+ function brazil(x,y,w){
+   ctx.save();ctx.translate(x,y);ctx.scale(w,w);
+   ctx.fillStyle='#009c3b';ctx.fillRect(-.5,-.35,1,.7);
+   ctx.fillStyle='#ffdf00';ctx.beginPath();ctx.moveTo(-.42,0);
+   ctx.lineTo(0,-.29);ctx.lineTo(.42,0);ctx.lineTo(0,.29);ctx.fill();
+   ctx.fillStyle='#002776';ctx.beginPath();ctx.arc(0,0,.18,0,Math.PI*2);ctx.fill();
+   ctx.clip();ctx.strokeStyle='white';ctx.lineWidth=.03;
+   ctx.beginPath();ctx.moveTo(-.2,-.065);ctx.quadraticCurveTo(0,-.1,.2,.095);ctx.stroke();
+   ctx.restore();
+ }
+ function drawCaption(i,t){
+   const p=preset(),a=p.titles[i]||p.titles[0];
+   if(!a.text.trim()||(a.until&&t>=cut()*a.until/p.reveal))return;
+   const lines=a.text.trim().split(/\r?\n/);
+   const light=p.id==='burst',size=Math.min(a.size,.28*H/lines.length);
+   ctx.save();ctx.translate(W*a.x,H*a.y);
+   ctx.font=(light?'500 ':'900 ')+size+'px '+(p.id==='chop'?'Impact, "Arial Narrow", ':'')+'Arial, sans-serif';
+   ctx.textBaseline='middle';ctx.lineJoin='round';
+   ctx.strokeStyle='rgba(0,0,0,.94)';ctx.lineWidth=size*.17;
+   ctx.fillStyle='#fff';ctx.shadowColor='#0009';ctx.shadowBlur=light?5:3;
+   const rows=lines.map(line=>line.split(/(🇧🇷|✅)/u).map(text=>({
+     text,w:text==='🇧🇷'||text==='✅'?size:ctx.measureText(text).width
+   })));
+   const widths=rows.map(row=>row.reduce((sum,part)=>sum+part.w,0));
+   ctx.scale(Math.min(1,W*a.width/Math.max(1,...widths)),1);
+   rows.forEach((row,j)=>{
+     const y=(j-(rows.length-1)/2)*size*1.22;
+     let x=-widths[j]/2;
+     for(const {text,w} of row){
+       if(text==='🇧🇷')brazil(x+w/2,y,w);
+       else if(text==='✅'){
+         ctx.save();ctx.fillStyle='#19b929';ctx.fillRect(x,y-w/2,w,w);
+         ctx.strokeStyle='white';ctx.lineWidth=.12*w;ctx.beginPath();
+         ctx.moveTo(x+.16*w,y);ctx.lineTo(x+.42*w,y+.25*w);ctx.lineTo(x+.86*w,y-.31*w);
+         ctx.stroke();ctx.restore();
+       }else{
+         if(!light)ctx.strokeText(text,x,y);
+         ctx.fillText(text,x,y);
+       }
+       x+=w;
+     }
+   });
+   ctx.restore();
+ }
+ // All four edits cut directly to the new shot. Emulate the camera
+ // movement around each cut without sampling imagery from a reference.
  function recipeFrame(i,t,k){
-   const dt=t-cut(),p=1-smooth(Math.abs(k)),u=clamp(Math.abs(dt)/.7);
-   const pulse=i?Math.exp(-dt*8):0;
-   function tint(color,alpha){
-     ctx.save();ctx.globalAlpha=clamp(alpha);ctx.fillStyle=color;ctx.fillRect(0,0,W,H);ctx.restore();
-   }
-   if(look===9){
-     // Gradual push in, immediate release on the beat.
-     const build=i?0:smooth(1-u);
-     frame(i,t,1+.12*build+.055*pulse);
-     if(!i)tint('#13111a',.17*build);
-     else tint('#ffe8ca',.16*pulse*pulse);
-   }else if(look===10){
-     const shake=Math.sin(74*dt)*pulse;
-     const zoom=1+.23*p+.085*pulse;
-     frame(i,t,zoom,35*shake,1,-.024*shake);
-     for(let j=1;j<=4&&p>.01;j++)frame(i,t,zoom+.045*j*p,35*shake,.125*p,-.024*shake);
-     tint('#e6faff',.23*pulse*pulse);
-   }else if(look===11){
-     const mask=i?smooth(1.10-1.36*k):smooth(1+2.2*k);
-     frame(i,t,1+.075*(1-smooth(u)));
-     tint(i?'#462516':'#08142d',i?.07:.16);
-     tint('#000',mask);
-   }else if(look===12){
-     const fold=overlap();
-     if(Math.abs(dt)>=fold)frame(i,t);
-     else{
-       frame(0,t);frame(1,t,1,0,smooth(.5+.5*dt/fold));
+   const p=preset(),u=t/cut();
+   if(p.id==='chop'){
+     const blur=(1-clamp(Math.abs(k)))**2,sign=i?-1:1;
+     const tight=!i&&u>=177/325;
+     const zoom=1+(tight?.13:0)+.25*blur;
+     frame(i,t,zoom,0,1,sign*.065*blur);
+     for(let j=1;j<=6&&blur>.005;j++){
+       frame(i,t,zoom+j*.026*blur,0,.15,sign*blur*(.065+.008*j));
      }
-   }else{
-     const dx=(i?-1:1)*115*p,zoom=1+.46*p;
-     frame(i,t,zoom,dx,1,.028*k*p);
-     for(let j=1;j<=8&&p>.01;j++){
-       frame(i,t,zoom,dx+(j-4.5)*23*p,.14*p,.028*k*p);
-     }
-   }
+   }else if(p.id==='burst'&&!i){
+     // Jump between detail crops, then open up to the complete fade.
+     const n=u<49/216?0:u<161/216?1:2;
+     frame(i,t,[1,1.105,1.17][n],[0,-26,32][n]);
+   }else if(p.id==='cinema'&&i){
+     frame(i,t,1+.03*(1-smooth((t-cut())/.6)));
+     ctx.save();ctx.fillStyle='rgba(0,0,0,'+(.43*(1-smooth((t-cut())/.55)))+')';
+     ctx.fillRect(0,0,W,H);ctx.restore();
+   }else frame(i,t);
+   drawCaption(i,t);
  }
  function paint(t){
    ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
@@ -1210,6 +1315,13 @@ export default function mount({parentElement, data}) {
                running[i].pause();running[i]=null;
              }
              if(!m.active)continue;
+             // Seek extremely slow or fast retimes instead of playing
+             // beyond the source when the browser clamps playbackRate.
+             if(shotAt(i,t).target&&(m.rate<.3||m.rate>2.4)){
+               if(running[i]){v.pause();running[i]=null}
+               if(!v.seeking&&Math.abs(v.currentTime-clipTime(i,t))>.016)v.currentTime=clipTime(i,t);
+               continue;
+             }
              if(!running[i]||t-changed[i]>=.055){
                const drift=clipTime(i,t)-v.currentTime;
                v.playbackRate=clamp(m.rate+clamp(drift*3,-.22,.22),.3,2.4);
@@ -1257,11 +1369,11 @@ export default function mount({parentElement, data}) {
    if(el.id!=='quality'&&el.id!=='volume')$('#undoCut').hidden=true;
    invalidate();const m=el.id.match(/^(in|len|zoom|x|y)(\d+)$/);
    const c=m&&shots().find(item=>item.key===+m[2]);
-   if(c){trim(c);if(m[1]==='len')fitCue();$('#undoAlign').hidden=true}
+   if(c){if(m[1]==='len')delete c.target;trim(c);if(m[1]==='len')fitCue();$('#undoAlign').hidden=true}
    update();hint();
    let t=cursor;
    if(m){
-     const base=c.start, len=c.len;
+     const base=c.start, len=span(c);
      t=base+(m[1]==='len'?Math.max(0,len-.05):m[1]==='in'?0:len/2);
    }
    scrub(t);
@@ -1387,7 +1499,7 @@ export default function mount({parentElement, data}) {
        check();if(fault)throw fault;
        const t=f/fps;
        if(t<end()){
-         if((look<4||look===5||look===6||look===12)&&Math.abs(t-cut())<=Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88))await Promise.all([seek(0,t),seek(1,t)]);
+         if((look<4||look===5||look===6)&&Math.abs(t-cut())<=Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88))await Promise.all([seek(0,t),seek(1,t)]);
          else await seek(t<cut()?0:1,t);
        }
        paint(t);tick(t);
