@@ -11,6 +11,13 @@ h2{font-size:clamp(30px,5vw,52px);line-height:1;letter-spacing:-.06em}
 canvas{display:block;width:100%}
 #frame{aspect-ratio:9/16;width:auto;height:auto;max-width:100%;max-height:76vh;margin:auto;border-radius:20px;background:black;border:1px solid var(--edge)}
 .transport{padding:10px 0}
+.transport button,.transport output,.heading span{flex:none}
+.transport input{flex:1 1 0}
+.heading{flex-wrap:wrap}
+.control output{justify-self:end}
+.uploads,.looks{grid-template-columns:repeat(2,minmax(0,1fr))}
+#reel{overflow-wrap:anywhere}
+#reel fieldset{grid-template-columns:minmax(0,1fr);width:100%}
 fieldset{border:none;padding:0;margin:0;display:grid;gap:16px}
 .uploads,.looks{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .upload{position:relative;display:grid;gap:4px;background:#161618;border:1px dashed #525457;border-radius:16px;padding:16px;cursor:pointer;overflow:hidden}
