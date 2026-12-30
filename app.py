@@ -1853,7 +1853,7 @@ AUTH_PAGES = [] if st.session_state.user else ["Log In"]
 VALID_PAGES = (
     BASE_PAGES
     + AUTH_PAGES
-    + (["Your Appointments", "Customer Punches", "Customers", "Style", "Settings"] if IS_ADMIN else [])
+    + (["Your Appointments", "Customer Punches", "Customers", "Reels", "Style", "Settings"] if IS_ADMIN else [])
     + (["Style", "Rewards", "Settings"] if IS_CUSTOMER else [])
 )
 
@@ -2925,6 +2925,15 @@ elif current_page == "Your Appointments":
     render_my_schedule()
 elif current_page == "Customer Punches":
     render_admin_punches()
+elif current_page == "Reels" and IS_ADMIN:
+    from pathlib import Path
+    reel_dir = Path(__file__).parent
+    reel_editor = st.components.v2.component(
+        "ffl_reels", html='<div id="reel"></div>',
+        css=(reel_dir / "reel.css").read_text(encoding="utf8"),
+        js=(reel_dir / "reel.js").read_text(encoding="utf8"),
+    )
+    reel_editor(data={"logo": LOGO_IMG}, key="owner_reel_editor")
 elif current_page == "Customers":
     render_customers()
 elif current_page == "Settings":
