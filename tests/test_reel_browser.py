@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.add_style_tag(content=Path("reel.css").read_text())
     logo = "data:image/png;base64,"+base64.b64encode(Path("assets/logo.png").read_bytes()).decode()
     script = Path("reel.js").read_text().replace("export default function mount", "function mount")
+    script=script.replace(" return root.dispose;\n}", " window.probe={motion,cut,end,editAudio,clipTime,overlap}; return root.dispose;\n}")
     page.add_script_tag(content=script)
     page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
     for name,color in [("before","red"),("after","blue")]:
@@ -41,14 +42,34 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     assert page.locator("#mix").is_visible()
     overflow=page.evaluate("""()=>[document.documentElement.scrollWidth,innerWidth,...Array.from(document.querySelectorAll('*')).filter(el=>el.getBoundingClientRect().right>innerWidth+1).map(el=>[el.tagName,el.id,el.className,el.getBoundingClientRect().right])]""")
     print(overflow)
+    page.get_by_text("Trim & frame",exact=True).click()
     page.locator("#align").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     assert 'unchanged' in page.locator("#status").inner_text()
-    for look in range(4):
+    page.get_by_text("Trim & frame",exact=True).click()
+    page.locator("#director").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    page.evaluate("""()=>{
+      const {motion,cut,end,overlap}=probe;
+      if(motion(0,0).rate>=.7||motion(0,cut()).rate<1.2)throw Error("velocity ramp missing");
+      if(!motion(1,cut()-.01).active||!motion(0,cut()+.01).active)throw Error("no overlap");
+      for(const i of [0,1]){
+        let last=0;
+        for(let t=0;t<=end()+.1;t+=.01){
+          const {position}=motion(i,t);
+          if(position<last-.0001||position>1.201)throw Error("invalid source time");
+          last=position;
+        }
+        if(last<1.19)throw Error("trim lost");
+      }
+    }""")
+    page.get_by_text("Classic transitions & timing",exact=True).click()
+    for look in range(8):
         page.locator(f'[data-look="{look}"]').click()
         page.wait_for_timeout(140)
         page.locator("#play").click()
-    page.locator('[data-look="2"]').click()
+    page.get_by_text("Classic transitions & timing",exact=True).click()
+    page.locator('[data-look="0"]').click()
     page.wait_for_timeout(150)
     page.locator("#export").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
@@ -77,6 +98,24 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     hit=next(i for i,v in enumerate(samples) if abs(v)>3000)/48000
     print("Reveal at",reveal,"s, audio hit at",hit,"s")
     assert abs(hit-1.2)<.15 and abs(reveal-hit)<.15
+    # Compare the three processors on non-musical synthetic test impulses.
+    with wave.open(str(base/"input.wav"),"wb") as w:
+        w.setparams((1,2,48000,0,"NONE",""))
+        w.writeframes((b"\x00\x48"*48+bytes(9504))*50)
+    page.locator("#song").set_input_files(base/"input.wav")
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    page.evaluate("""()=>{
+      const fx=document.querySelector('#fx');
+      fx.value='clean';
+      const raw=probe.editAudio().getChannelData(0);
+      for(const mode of ['tape','rise','room']){
+        fx.value=mode;
+        const wet=probe.editAudio().getChannelData(0);
+        if(!wet.every(Number.isFinite)||wet.length!==raw.length)throw Error("bad mix");
+        if(!wet.some((v,i)=>Math.abs(v-raw[i])>.01))throw Error(mode+" inactive");
+        if(wet[0]!==raw[0]||wet.at(-1)!==raw.at(-1))throw Error("unwanted offset");
+      }
+    }""")
     page.locator("#remove").click()
     page.select_option("#quality","720")
     page.locator("#export").click()
@@ -93,6 +132,23 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     silent.value.save_as(silent_path)
     decoded=run("-i",silent_path,"-vf","scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
     assert len(decoded)==120*3, len(decoded)
+    # Only the late window of the after clip matches the before frame.
+    pattern="drawgrid=w=48:h=72:t=5:c=white"
+    for name,seconds in [("before",1.2),("after",3.6)]:
+        src=base/(name+"-grid.mp4")
+        vf=pattern if name=="before" else pattern+":enable='gte(t,2)'"
+        run("-f","lavfi","-i",f"color=black:s=360x640:r=30:d={seconds}","-vf",vf,"-c:v","libx264","-pix_fmt","yuv420p",src)
+        page.locator("#"+name).set_input_files(src)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    page.evaluate("""()=>{
+      const len=document.querySelector('#len1');len.value=1.2;len.dispatchEvent(new Event('input'));
+    }""")
+    page.locator("#director").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print("Auto Cut",page.locator("#status").inner_text())
+    assert float(page.locator("#in1").input_value())>1.5
+    page.locator("#undoCut").click()
+    assert float(page.locator("#in1").input_value())==0
     assert overflow[0]<=overflow[1]
     print("Passed reel rendering, audio decode, logo, transitions and cancellation.")
     browser.close()
