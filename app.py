@@ -2462,7 +2462,7 @@ def render_customers():
             st.markdown("<div style='height:32px;'></div>", unsafe_allow_html=True)
             st.markdown("#### Customer Details")
             st.markdown(
-                '<p style="color:#aaaab0; margin-top:-6px;">Open a name to see their appointments '
+                '<p style="color:#aaaab0; margin-top:-6px;">Open a name to see their email, punches, appointments '
                 'and what the Style AI told them about their hair.</p>',
                 unsafe_allow_html=True,
             )
@@ -2475,15 +2475,20 @@ def render_customers():
 
             conn = get_conn()
             customers = conn.execute(
-                "SELECT id, name, phone, loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC"
+                "SELECT id, name, phone, email, loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC"
             ).fetchall()
-            for cust_id, cust_name, cust_phone, cust_punches in customers:
+            for cust_id, cust_name, cust_phone, cust_email, cust_punches in customers:
                 cust_appts = get_appointments(cust_id)
                 cust_notes = get_style_notes(cust_id)
                 avg_gap_days, last_appt_date = get_customer_frequency(cust_id)
                 freq_label = format_frequency_label(avg_gap_days)
                 with st.expander(f"{cust_name}" + (f" · {cust_phone}" if cust_phone else "")):
                     st.markdown(f"**Loyalty punches:** {cust_punches or 0}/{LOYALTY_CYCLE}")
+                    st.caption("Email")
+                    if cust_email:
+                        st.code(cust_email, language=None, wrap_lines=True)
+                    else:
+                        st.text("No email on file")
                     if freq_label:
                         days_since_last = (shop.today() - last_appt_date).days
                         overdue = days_since_last - avg_gap_days > FREQUENCY_OVERDUE_THRESHOLD_DAYS
