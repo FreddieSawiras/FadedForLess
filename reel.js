@@ -457,6 +457,26 @@ function edit(root,data,temporary,restart){
    custom=null;cue=null;$('#referenceBox').hidden=true;
    $('#undoAlign').hidden=$('#undoCut').hidden=true;
  }
+ // Give every angle a visible slot. For crowded montages, select
+ // short excerpts instead of racing through several seconds per shot.
+ function fitMontage(group,desired){
+   const total=group.reduce((sum,c)=>sum+c.len,0);
+   const minimum=Math.min(.45,desired/group.length);
+   const remaining=Math.max(0,desired-minimum*group.length);
+   let shortened=false;
+   for(const c of group){
+     const source=c.len;
+     c.target=minimum+remaining*source/total;
+     if(source>1.5*c.target){
+       const offset=read(c,'in');
+       $('#len'+c.key).value=Math.max(.5,1.5*c.target);
+       trim(c);shortened ||= c.len<source;
+       // Respect explicit start points. Otherwise center the excerpt.
+       if(!offset)$('#in'+c.key).value=(source-c.len)/2;
+     }
+   }
+   return shortened;
+ }
  function applyRecipe(index,record){
    revertPreset();
    remember();
@@ -479,8 +499,8 @@ function edit(root,data,temporary,restart){
      channels.forEach((ch,i)=>buf.copyToChannel(ch,i));
      installTrack(buf,p.name+' · preset sound');
    }
-   // Timeline spans are independent of source trims. Spread a montage
-   // proportionally over its side of the reference, retaining shot order.
+   // Reverting the preset restores all original trim points.
+   let shortened=false;
    for(const i of [0,1]){
      const fixed=cue===null||record?.original;
      const desired=fixed?(i?p.frames-p.reveal:p.reveal)/fps:(i?audio.duration-cue-outro:cue);
@@ -489,9 +509,8 @@ function edit(root,data,temporary,restart){
        const clip=main(i),room=clip.v.duration-read(clip,'in');
        $('#len'+i).value=clamp(desired,.5,Math.min(12,room));
        trim(clip);
-     }
-     const total=group.reduce((sum,c)=>sum+c.len,0);
-     if(fixed)for(const c of group)c.target=desired*c.len/total;
+       if(fixed)clip.target=desired;
+     }else if(fixed)shortened=fitMontage(group,desired)||shortened;
    }
    layout();
    if(cue!==null)fitCue();else if(audio)sync();
@@ -500,6 +519,7 @@ function edit(root,data,temporary,restart){
      (cue===null?'Using beat sync.':((record.original?'Reveal at ':'Estimated reveal at ')+cue.toFixed(2)+'s.'))+
      (cue!==null&&cut()>cue+.03?' Shorten Before for a closer match.':''):
      audio?'Playing with your current track.':'Silent preview. Add a reference below to keep its sound for future edits.';
+   if(shortened)$('#refNote').textContent+=' Shortened long shots to fit. Adjust Start in Trim & frame.';
    badges();update();
  }
  async function chooseRecipe(index,action='get',file){
@@ -1187,7 +1207,13 @@ function edit(root,data,temporary,restart){
    }else frame(i,t);
    drawCaption(i,t);
  }
+ function drawable(v){
+   return !!v&&!v.seeking&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0;
+ }
  function paint(t){
+   // A seek can drop readyState immediately. Keep the last complete
+   // frame on screen until the active shot has a drawable image.
+   if(t<end()&&clips[0]&&clips[1]&&!drawable(shotAt(Number(t>=cut()),t).v))return false;
    ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
    ctx.fillStyle='black';ctx.fillRect(0,0,W,H);
@@ -1240,7 +1266,8 @@ function edit(root,data,temporary,restart){
  async function seekAt(v,pos){
    if(Math.abs(v.currentTime-pos)<.0001&&!v.seeking&&v.readyState>=2)return;
    const wait=once(v,'seeked');v.currentTime=pos;await wait;
-   if(v.readyState<2)await once(v,'loadeddata');
+   // loadeddata only fires on the first frame of the resource.
+   if(v.readyState<2)await once(v,'canplay');
  }
  async function scrub(t){
    stop();const id=generation;
@@ -1333,9 +1360,26 @@ function edit(root,data,temporary,restart){
      if(audio)await context().resume();
      await prepareSpin();
      if(id!==generation)return;
-     // Prime subsequent shots at their trim points before starting the clock.
-     await Promise.all(groups.flatMap((group,i)=>group.map(c=>
-       c===shotAt(i,from)?seek(i,from):c.start>from&&c.start<to?seekAt(c.v,read(c,'in')):null)));
+     // Prime one upcoming preset shot at a time to avoid competing
+     // seeks across all the mobile video decoders.
+     const queue=preset()?shots().filter(c=>c.stop>from&&c.start<to):null;
+     let next=1,primed;
+     function primeNext(t){
+       while(next<queue.length&&queue[next].start<=t)next++;
+       const c=queue[next];
+       if(!c||c===primed)return;
+       primed=c;
+       const pos=read(c,'in');
+       if(Math.abs(c.v.currentTime-pos)>.0001||!drawable(c.v))c.v.currentTime=pos;
+     }
+     if(queue){
+       if(from<end())await seek(Number(from>=cut()),from);
+       if(id!==generation)return;
+       primeNext(from);
+     }else{
+       await Promise.all(groups.flatMap((group,i)=>group.map(c=>
+         c===shotAt(i,from)?seek(i,from):c.start>from&&c.start<to?seekAt(c.v,read(c,'in')):null)));
+     }
      if(id!==generation)return;
      if(audio)editAudio();
      paint(from);
@@ -1350,6 +1394,8 @@ function edit(root,data,temporary,restart){
          try{
            const t=from+(performance.now()-start)/1000;
            if(t>=to){paint(to);tick(to);return resolve()}
+           if(queue)primeNext(t);
+           let stepVideo,stepTime;
            for(let i=0;i<2;i++){
              const v=shotAt(i,t).v,m=motion(i,t);
              if(running[i]&&(!m.active||running[i]!==v)){
@@ -1360,7 +1406,8 @@ function edit(root,data,temporary,restart){
              // beyond the source when the browser clamps playbackRate.
              if(shotAt(i,t).target&&(m.rate<.3||m.rate>2.4)){
                if(running[i]){v.pause();running[i]=null}
-               if(!v.seeking&&Math.abs(v.currentTime-clipTime(i,t))>.016)v.currentTime=clipTime(i,t);
+               const pos=clipTime(i,t);
+               if(drawable(v)&&Math.abs(v.currentTime-pos)>.016){stepVideo=v;stepTime=pos}
                continue;
              }
              if(!running[i]||t-changed[i]>=.055){
@@ -1368,9 +1415,16 @@ function edit(root,data,temporary,restart){
                v.playbackRate=clamp(m.rate+clamp(drift*3,-.22,.22),.3,2.4);
                changed[i]=t;
              }
-             if(!running[i]){running[i]=v;v.play().catch(reject)}
+             if(!running[i]){
+               running[i]=v;
+               v.play().catch(err=>{
+                 if(id===generation&&running[i]===v)reject(err);
+               });
+             }
            }
+           // Draw the decoded frame before starting the next manual seek.
            paint(t);tick(t);
+           if(stepVideo)stepVideo.currentTime=stepTime;
            if(record)$('#progress').value=t/to;
            raf=requestAnimationFrame(step);
          }catch(err){reject(err)}
@@ -1543,7 +1597,12 @@ function edit(root,data,temporary,restart){
          if((look<4||look===5||look===6)&&Math.abs(t-cut())<=Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88))await Promise.all([seek(0,t),seek(1,t)]);
          else await seek(t<cut()?0:1,t);
        }
-       paint(t);tick(t);
+       if(paint(t)===false){
+         // Offline renders need the requested shot, never a stale frame.
+         await seek(Number(t>=cut()),t);check();
+         if(paint(t)===false)throw Error('Clip frame unavailable.');
+       }
+       tick(t);
        const img=new VideoFrame(canvas,{timestamp:Math.round(f*1e6/fps),duration:Math.round(1e6/fps)});
        try{ve.encode(img,{keyFrame:f%60===0||f===Math.round(cut()*fps)})}finally{img.close()}
        while(ve.encodeQueueSize>6){check();if(fault)throw fault;await sleep(5)}
