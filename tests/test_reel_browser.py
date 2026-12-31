@@ -95,7 +95,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     output=base/"nine.mp4"
     montage.value.save_as(output)
     rgb=run("-i",output,"-vf","crop=32:32,scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
-    pixels=[rgb[j:j+3] for j in range(0,round(end*30)*3,3)]
+    # Exclude the intentional quarter-second fade into the logo, as in preview.
+    pixels=[rgb[j:j+3] for j in range(0,round((end-.25)*30)*3,3)]
     assert all(max(pixel)>60 for pixel in pixels)
     frames=[color_code(pixel) for j,pixel in enumerate(pixels) if abs(j/30-cut)>.2]
     print("Nine-shot export",len(frames),"frames",frames.count(0),"black",sequence(frames)[:30])
