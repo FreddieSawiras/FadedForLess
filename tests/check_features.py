@@ -180,6 +180,25 @@ for role,functions in [(None,['login']),(customer,['rewards','style','settings']
     for fn in functions:
         print('Screen:',fn)
         ns['render_'+fn]()
+# Owner details use current account addresses, including later profile edits.
+shown=[]
+st.code=lambda value, **kwargs: shown.append(value)
+for role in (None,customer):
+    st.session_state=State(user=role)
+    ns['render_customers']()
+    assert not shown
+st.session_state=State(user=owner)
+ns['render_customers']()
+assert shown==[row[0] for row in db.execute("SELECT email FROM users ORDER BY name COLLATE NOCASE ASC")]
+db.execute("SAVEPOINT profile_edit")
+db.execute("UPDATE users SET email='new+cut@example.org' WHERE id=1")
+shown.clear()
+ns['render_customers']()
+assert 'new+cut@example.org' in shown and 'test1@example.org' not in shown
+db.execute("ROLLBACK TO profile_edit")
+db.execute("RELEASE profile_edit")
+del st.code
+print("Owner-only customer email and profile change checks passed.")
 # All settings use one statement. Keep the guest/service calendars consistent.
 hours={key:("10:00 AM","4:00 PM",False) for key in shop.WEEK}
 hours[shop.WEEK[(today+timedelta(days=2)).weekday()]]=("9:00 AM","5:00 PM",True)

@@ -143,8 +143,8 @@ region=src[start:end]
 assert region.count("customer_stats = get_customer_stats()")==1
 region=region.replace("customer_stats = get_customer_stats()", "from ffl_performance import customer_snapshot\n        snapshot = customer_snapshot(get_conn())\n        customer_stats = get_customer_stats(snapshot)")
 region=region.replace("check_customer_frequencies()", "check_customer_frequencies(snapshot)")
-pattern=r'(?m)^            conn = get_conn\(\)\n            customers = conn\.execute\(\n                "SELECT id, name, phone, loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC"\n            \)\.fetchall\(\)'
-region,n=re.subn(pattern,'            customers = [(uid,name,phone,snapshot["punches"].get(uid, 0)) for uid,name,phone,_email in snapshot["customers"]]',region)
+pattern=r'(?m)^            conn = get_conn\(\)\n            customers = conn\.execute\(\n                "SELECT id, name, phone, email, loyalty_punches FROM users ORDER BY name COLLATE NOCASE ASC"\n            \)\.fetchall\(\)'
+region,n=re.subn(pattern,'            customers = [(uid,name,phone,email,snapshot["punches"].get(uid, 0)) for uid,name,phone,email in snapshot["customers"]]',region)
 assert n==1
 for old,new in [('get_appointments(cust_id)','snapshot["appointments"].get(cust_id, [])'),('get_style_notes(cust_id)','snapshot["notes"].get(cust_id, [])'),('get_customer_frequency(cust_id)','get_customer_frequency(cust_id, snapshot)')]:
     assert region.count(old)==1
