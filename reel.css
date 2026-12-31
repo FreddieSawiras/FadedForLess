@@ -79,21 +79,6 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 #skipModel{margin-bottom:12px;color:var(--mint)}
 #spinEditor[open] summary{color:var(--mint)}
 
-#reel .recipes{display:grid;gap:10px}
-#reel .recipe{display:grid;align-content:center;gap:4px;text-align:left;padding:12px}
-.recipe i{font:600 11px monospace;color:var(--mint);margin-right:4px}
-.recipe span,.recipe small{font-size:12px;font-weight:400;color:var(--sub)}
-.recipe small{font-size:11px}
-.recipe[aria-pressed=true] small,.recipe.saved small{color:var(--mint)}
-#reel .recipes .looks{grid-template-columns:repeat(2,minmax(0,1fr))}
-#reel .recipes .upload span{white-space:normal}
-#reel #captionFields label{display:grid;gap:6px;margin-block:10px;font-size:14px;color:var(--sub)}
-#reel #captionFields textarea{width:100%;min-width:0;box-sizing:border-box;border:1px solid #525457;border-radius:10px;padding:10px;background:#161618;color:#fff;font:inherit;font-size:16px;resize:vertical}
-#reel #captionFields textarea:focus{outline:2px solid var(--mint)}
-#referenceBox summary{font-size:14px;color:var(--mint)}
-#referenceBox .upload,#forgetSound{margin-block:10px;width:100%}
-#refNote{padding-bottom:8px}
-
 #reel #newEdit{margin-top:12px;border:1px solid var(--edge);border-radius:18px;padding:0 14px;text-align:center}
 #reel #newEdit summary{font-size:15px;font-weight:600}
 #reel #newEdit .pair{margin:12px 0;gap:8px}
