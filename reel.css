@@ -93,3 +93,9 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 #referenceBox summary{font-size:14px;color:var(--mint)}
 #referenceBox .upload,#forgetSound{margin-block:10px;width:100%}
 #refNote{padding-bottom:8px}
+
+#reel #newEdit{margin-top:12px;border:1px solid var(--edge);border-radius:18px;padding:0 14px;text-align:center}
+#reel #newEdit summary{font-size:15px;font-weight:600}
+#reel #newEdit .pair{margin:12px 0;gap:8px}
+#reel #newEdit button{flex:1;padding-inline:6px}
+#reel #resetReel{background:var(--mint);color:#090909}

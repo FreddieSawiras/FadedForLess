@@ -45,9 +45,57 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     page.add_style_tag(content=Path("reel.css").read_text())
     logo = "data:image/png;base64,"+base64.b64encode(Path("assets/logo.png").read_bytes()).decode()
     script = Path("reel.js").read_text().replace("export default function mount", "function mount")
-    script=script.replace(" return root.dispose;\n}", " window.probe={motion,cut,end,editAudio,clipTime,overlap}; return root.dispose;\n}")
+    script=script.replace(" return disposeEdit;\n}", " window.probe={motion,cut,end,editAudio,clipTime,overlap}; return disposeEdit;\n}")
     page.add_script_tag(content=script)
     page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
+    assert page.locator("#newEdit").is_hidden()
+    page.evaluate("()=>{window.hostCleanup=document.querySelector('#reel').dispose}")
+    # Reproduce two before shots followed by seven longer after shots.
+    # Sample the real preview separately from the frame-by-frame MP4.
+    colors=["red","lime","blue","yellow","cyan","magenta","red","lime","blue"]
+    files=[]
+    for j,color in enumerate(colors):
+        src=base/f"angle-{j}.mp4"
+        run("-f","lavfi","-i",f"color={color}:s=180x320:r=30:d=3","-c:v","libx264","-pix_fmt","yuv420p",src)
+        files.append(src)
+    for side,items in [("before",files[:2]),("after",files[2:])]:
+        page.locator("#"+side).set_input_files(items)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    page.select_option("#quality","720")
+    page.locator('[data-look="11"]').click()
+    page.wait_for_function("()=>document.querySelector('#play').textContent==='Pause'")
+    samples=page.evaluate("""async()=>{
+      const canvas=document.querySelector('#frame'), ctx=canvas.getContext('2d');
+      const samples=[];
+      while(document.querySelector('#play').textContent==='Pause'){
+        await new Promise(requestAnimationFrame);
+        const t=+document.querySelector('#position').value;
+        if(t>.04 && t<probe.end()-.25){
+          samples.push([t,...ctx.getImageData(270,480,1,1).data.slice(0,3)]);
+        }
+      }
+      return samples;
+    }""")
+    order=[4,2,1,6,3,5,4,2,1]
+    def color_code(rgb):
+        return sum(bit for bit,v in zip([4,2,1],rgb) if v>128)
+    def sequence(samples):
+        return [v for j,v in enumerate(samples) if not j or samples[j-1]!=v]
+    preview=[color_code(s[1:]) for s in samples]
+    print("Nine-shot preview",len(samples),"samples",preview.count(0),"black",sequence(preview)[:30])
+    assert sequence(preview)==order
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    with page.expect_download() as montage:
+        page.locator("#download").click()
+    output=base/"nine.mp4"
+    montage.value.save_as(output)
+    rgb=run("-i",output,"-vf","crop=32:32,scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
+    frames=[color_code(rgb[j:j+3]) for j in range(0,318*3,3)]
+    print("Nine-shot export",len(frames),"frames",frames.count(0),"black",sequence(frames)[:30])
+    assert sequence(frames)==order
+    page.locator("#newEdit summary").click()
+    page.locator("#resetReel").click()
     for name,color in [("before","red"),("after","blue")]:
         clip = base/(name+".mp4")
         run("-f","lavfi","-i",f"color={color}:s=360x640:r=30:d=1.2","-c:v","libx264","-pix_fmt","yuv420p",clip)
@@ -168,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         button.click()
         page.wait_for_function("()=>!document.querySelector('#settings').disabled")
         assert button.get_attribute("aria-pressed")=="true"
-        assert page.locator("#play").inner_text()=="Pause"
+        assert page.locator("#play").inner_text()=="Pause", (index,page.locator("#status").inner_text())
     assert page.locator(".recipe").count()==4
     for index,cut_frame,total,title in [(9,325,579,"Give Me 10"),(10,231,370,"You’re not ugly"),
                                          (11,130,326,"Power of a haircut✅"),(12,216,439,"The Brazilian burst 🇧🇷 >>>")]:
@@ -219,6 +267,32 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     initial,later=bright_pixels(.1),bright_pixels(1.8)
     print("Caption brightness at original export resolution",initial,later)
     assert initial>300 and later==0
+    # Cancel retains the export. A confirmed reset releases the object URLs
+    # and restores a clean edit without changing the host or saved sounds.
+    href=page.locator("#download").get_attribute("href")
+    page.locator("#newEdit summary").click()
+    page.locator("#keepEditing").click()
+    assert page.locator("#download").get_attribute("href")==href
+    def reset_and_reload_clips():
+        page.locator("#newEdit summary").click()
+        page.locator("#resetReel").click()
+        assert page.locator("#newEdit").is_hidden()
+        assert page.locator("#download").is_hidden()
+        assert page.locator("#download").get_attribute("href") is None
+        assert not page.locator("[data-remove]").count()
+        assert page.locator("#play").is_disabled() and page.locator("#export").is_disabled()
+        assert page.locator("#mix").is_hidden() and page.locator("#referenceBox").is_hidden()
+        assert page.evaluate("probe.end()===0 && document.querySelector('#reel').dispose===hostCleanup")
+        page.wait_for_function("()=>document.querySelector('#track3').textContent==='Saved sound'")
+        for side in ["before","after"]:
+            add(side,base/(side+".mp4"))
+        pick(12)
+        assert page.locator("#mix").is_visible()
+        assert page.locator("#captionFields textarea").input_value()=="The Brazilian burst 🇧🇷 >>>"
+    reset_and_reload_clips()
+    assert remix.stat().st_size>0
+    assert page.evaluate("url=>fetch(url).then(()=>false,()=>true)",href)
+    print("Passed download, reset, sound retention and reusing both source clips.")
     page.locator("#captions summary").click()
     page.locator("#captionFields textarea").fill("Your custom caption")
     assert not page.locator("#download").is_visible()
@@ -226,7 +300,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     pick(12)
     assert page.locator("#captionFields textarea").input_value()=="Your custom caption"
     # Remount to confirm the saved per-style track survives leaving the page.
-    page.evaluate("document.querySelector('#reel').dispose()")
+    reset_and_reload_clips()
+    page.evaluate("hostCleanup()")
+    assert page.evaluate("!document.querySelector('#reel').dispose")
     page.reload()
     page.add_style_tag(content=Path("reel.css").read_text())
     page.add_script_tag(content=script)
