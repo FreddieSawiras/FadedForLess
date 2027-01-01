@@ -2938,7 +2938,13 @@ elif current_page == "Reels" and IS_ADMIN:
         css=(reel_dir / "reel.css").read_text(encoding="utf8"),
         js=(reel_dir / "reel.js").read_text(encoding="utf8"),
     )
-    reel_editor(data={"logo": LOGO_IMG}, key="owner_reel_editor")
+    # Private audio is split below per-variable size limits on the host.
+    # Only deliver the complete track to the authenticated owner.
+    chunks = [os.getenv(f"FFL_BLACK_AUDIO_V1_{i}") for i in range(8)]
+    reel_data = {"logo": LOGO_IMG}
+    if all(chunks):
+        reel_data["blackTrack"] = "".join(chunks)
+    reel_editor(data=reel_data, key="owner_reel_editor")
 elif current_page == "Customers":
     render_customers()
 elif current_page == "Settings":
