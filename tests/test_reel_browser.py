@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     rgb=run("-i",black_file,"-vf","crop=32:32,scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
     assert len(rgb)==609*3
     gaps=[(31,61),(93,123),(154,187),(220,253),(289,319),(352,385)]
+    dark=[max(rgb[3*f:3*f+3])<30 for f in range(609)]
+    print("Black boundaries",[f for f in range(1,609) if dark[f]!=dark[f-1]],flush=True)
     for f in range(609):
         pixel=rgb[3*f:3*f+3]
         assert (max(pixel)<30)==any(a<=f<b for a,b in gaps),(f,pixel)

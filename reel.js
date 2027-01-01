@@ -1272,6 +1272,14 @@ function edit(root,data,restart){
        if((!track.opus&&!track.config)||track.samples.length*step<mix.length-step)return null;
      }
      ve.configure(videoConfig);
+     // Hard cuts must not inherit a prediction from the preceding shot.
+     // Reuse an opaque black surface for every gap, independent of video seeks.
+     const boundaries=new Set(black()?gaps.flat():[Math.round(cut()*fps)]);
+     const blank=document.createElement('canvas');
+     if(black()){
+       blank.width=canvas.width;blank.height=canvas.height;
+       blank.getContext('2d',{alpha:false}).fillRect(0,0,blank.width,blank.height);
+     }
      for(let f=0;f<frames;f++){
        check();if(fault)throw fault;
        const t=f/fps;
@@ -1285,8 +1293,9 @@ function edit(root,data,restart){
          if(paint(t)===false)throw Error('Clip frame unavailable.');
        }
        tick(t);
-       const img=new VideoFrame(canvas,{timestamp:Math.round(f*1e6/fps),duration:Math.round(1e6/fps)});
-       try{ve.encode(img,{keyFrame:f%60===0||f===Math.round(cut()*fps)})}finally{img.close()}
+       const source=black()&&blackShot(t).gap?blank:canvas;
+       const img=new VideoFrame(source,{timestamp:Math.round(f*1e6/fps),duration:Math.round(1e6/fps)});
+       try{ve.encode(img,{keyFrame:f%60===0||boundaries.has(f)})}finally{img.close()}
        while(ve.encodeQueueSize>6){check();if(fault)throw fault;await sleep(5)}
        $('#progress').value=(f+1)/frames;
        if(f%10===0)await sleep(0);
