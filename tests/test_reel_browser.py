@@ -47,10 +47,71 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
     script = Path("reel.js").read_text().replace("export default function mount", "function mount")
     script=script.replace(" return disposeEdit;\n}", " window.probe={motion,cut,end,editAudio,clipTime,overlap}; return disposeEdit;\n}")
     page.add_script_tag(content=script)
-    page.evaluate("logo=>{mount({parentElement:document,data:{logo}})}",logo)
+    # Use a synthetic track with known pulses so CI never needs private audio.
+    page.evaluate("""async logo=>{
+      const raw=new Uint8Array(44+21*8000);
+      const header=new DataView(raw.buffer);
+      const tag=(offset,text)=>raw.set(new TextEncoder().encode(text),offset);
+      const u32=(offset,n)=>header.setUint32(offset,n,true);
+      tag(0,'RIFF');u32(4,raw.length-8);tag(8,'WAVEfmt ');u32(16,16);
+      u32(20,65537);u32(24,8000);u32(28,8000);u32(32,524289);tag(36,'data');u32(40,raw.length-44);
+      raw.fill(128,44);
+      for(const t of [1.5,385/30,19.5]){
+        const at=44+Math.round(t*8000);
+        for(let i=0;i<400;i++)raw[at+i]=128+Math.round(90*Math.sin(i*.4));
+      }
+      const blackTrack=btoa(Array.from(raw,x=>String.fromCharCode(x)).join(''));
+      mount({parentElement:document,data:{logo,blackTrack}});
+    }""",logo)
+    page.get_by_role("button",name="Black Transition").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert page.locator("#before").is_hidden() and page.locator("#export").is_disabled()
+    assert "Add an After" in page.locator("#status").inner_text()
+    after_only=base/"full-after.mp4"
+    run("-f","lavfi","-i","color=blue:s=180x320:r=30:d=7","-f","lavfi","-i","color=lime:s=180x320:r=30:d=7",
+        "-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0","-c:v","libx264","-pix_fmt","yuv420p",after_only)
+    page.locator("#after").set_input_files(after_only)
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert "Audio synced" in page.locator("#status").inner_text()
+    assert page.locator("#export").is_enabled()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.select_option("#quality","720")
+    page.locator("#play").click()
+    for moment,blue in [(.25,True),(1.35,False),(2.35,True)]:
+        page.wait_for_function("t=>+document.querySelector('#position').value>=t",arg=moment,timeout=6000)
+        assert page.evaluate("document.querySelector('#frame').getContext('2d').getImageData(50,50,1,1).data[2]>150")==blue
+    page.locator("#play").click()
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print("Black Transition",page.locator("#status").inner_text(),flush=True)
+    assert "Frame-by-frame" in page.locator("#status").inner_text()
+    with page.expect_download() as black_export:
+        page.locator("#download").click()
+    black_file=base/"black.mp4"
+    black_export.value.save_as(black_file)
+    rgb=run("-i",black_file,"-vf","crop=32:32,scale=1:1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-")
+    assert len(rgb)==609*3
+    gaps=[(31,61),(93,123),(154,187),(220,253),(289,319),(352,385)]
+    dark=[max(rgb[3*f:3*f+3])<30 for f in range(609)]
+    print("Black boundaries",[f for f in range(1,609) if dark[f]!=dark[f-1]],flush=True)
+    for f in range(609):
+        pixel=rgb[3*f:3*f+3]
+        assert (max(pixel)<30)==any(a<=f<b for a,b in gaps),(f,pixel)
+    assert rgb[2]>180 and rgb[-2]>180
+    pcm=run("-i",black_file,"-map","0:a","-ac","1","-ar","8000","-f","u8","-")
+    for t in [1.5,385/30,19.5]:
+        i=round(t*8000)
+        hit=next(j for j in range(i-1000,i+1000) if abs(pcm[j]-128)>28)
+        assert abs(hit-i)<400,(t,hit/8000)
+    page.locator('[data-look="0"]').click()
+    assert page.locator("#before").is_visible() and page.locator("#export").is_disabled()
+    page.locator("#newEdit summary").click()
+    page.locator("#resetReel").click()
+    print("Verified 609 frames, six gaps, full After and three audio markers.",flush=True)
+
     assert page.locator("#newEdit").is_hidden()
     page.evaluate("()=>{window.hostCleanup=document.querySelector('#reel').dispose}")
-    assert page.locator("[data-look]").evaluate_all("buttons => buttons.map(b => +b.dataset.look).sort()")==list(range(9))
+    assert page.locator("[data-look]").evaluate_all("buttons => buttons.map(b => +b.dataset.look).sort()")==list(range(10))
     assert not page.locator(".recipes, #referenceBatch, #referenceBox").count()
     # Reproduce two before shots followed by seven after shots.
     # Sample the real preview separately from the frame-by-frame MP4.
