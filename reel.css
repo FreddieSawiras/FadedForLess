@@ -68,6 +68,8 @@ details[open]>.control,details[open]>.pair{margin-block:12px}
 #editClips section+section{border-top:1px solid var(--edge)}
 #editClips section p{overflow-wrap:anywhere}
 
+#reel .looks [data-look="10"]{grid-column:1/-1}
+#reel.flipMode :is(#audioBox,.auto,#sequence,#settings>details,#settings>.quality){display:none}
 #blackInfo{display:grid;gap:6px;background:#13231d;border-radius:14px;padding:14px}
 #blackInfo b{color:var(--mint)}
 #blackInfo label{display:flex;align-items:center;gap:8px;font-size:14px;min-height:36px}

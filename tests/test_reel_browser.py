@@ -61,8 +61,60 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         for(let i=0;i<400;i++)raw[at+i]=128+Math.round(90*Math.sin(i*.4));
       }
       const blackTrack=btoa(Array.from(raw,x=>String.fromCharCode(x)).join(''));
-      mount({parentElement:document,data:{logo,blackTrack}});
+      raw.fill(128,44);
+      for(const t of [4/30,3.4,5.7,196/30]){
+        const at=44+Math.round(t*8000);
+        for(let i=0;i<300;i++)raw[at+i]=128+Math.round(90*Math.sin(i*.4));
+      }
+      const flipTrack=btoa(Array.from(raw,x=>String.fromCharCode(x)).join(''));
+      mount({parentElement:document,data:{logo,blackTrack,flipTrack}});
     }""",logo)
+    page.get_by_role("button",name="Flip Transition").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert page.locator("#song").is_hidden() and page.locator("#quality").is_hidden()
+    assert page.locator("#export").is_disabled()
+    for name,color in [("before","red"),("after","blue")]:
+        path=base/f"flip-{name}.mp4"
+        run("-f","lavfi","-i",f"color={color}:s=180x320:r=30:d=2",
+            "-vf","drawbox=x=0:y=0:w=90:h=160:color=lime:t=fill","-c:v","libx264","-pix_fmt","yuv420p",path)
+        assert not page.locator("#"+name).evaluate("v=>v.multiple")
+        page.locator("#"+name).set_input_files(path)
+        page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    assert page.locator("#export").is_enabled()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.locator("#preview").click()
+    page.wait_for_function("()=>+document.querySelector('#position').value>0.4",timeout=6000)
+    page.locator("#play").click()
+    page.locator("#export").click()
+    page.wait_for_function("()=>!document.querySelector('#settings').disabled")
+    print("Flip Transition",page.locator("#status").inner_text(),flush=True)
+    assert "Frame-by-frame" in page.locator("#status").inner_text()
+    with page.expect_download() as flip_export:
+        page.locator("#download").click()
+    flip_file=base/"flip.mp4"
+    flip_export.value.save_as(flip_file)
+    # A green upper-left corner distinguishes a 180-degree turn from a vertical reflection.
+    pixels=run("-i",flip_file,"-vf","format=rgb24,scale=2:2:flags=neighbor,format=rgb24","-fps_mode","passthrough","-f","rawvideo","-")
+    assert len(pixels)==228*12,len(pixels)
+    changes=[4,8,12,19,23,27,32,35,40,43,46,50,54,58,62,65,69,73,78,81,88,94,102,109,118,128,141,154,171,188,196]
+    for f in range(228):
+        side=sum(c<=f for c in changes)%2
+        green=3 if 171<=f<188 else 2 if f>=196 else 0
+        for q in range(4):
+            offset=f*12+3*q
+            color=pixels[offset:offset+3]
+            assert color[1 if q==green else 2*side]>155,(f,q,color)
+    pcm=run("-i",flip_file,"-map","0:a","-ac","1","-ar","8000","-f","u8","-")
+    for t in [4/30,3.4,5.7,196/30]:
+        i=round(t*8000)
+        hit=next(j for j in range(i-500,i+500) if abs(pcm[j]-128)>28)
+        assert abs(hit-i)<8000/30,(t,hit/8000)
+    print("Verified 228 frames, 31 switches, both orientations and four audio markers.",flush=True)
+    page.locator("#newEdit summary").click()
+    page.locator("#resetReel").click()
+    assert page.locator("#before").evaluate("v=>v.multiple")
+    assert page.locator("#song").is_visible()
+
     page.get_by_role("button",name="Black Transition").click()
     page.wait_for_function("()=>!document.querySelector('#settings').disabled")
     assert page.locator("#before").is_hidden() and page.locator("#export").is_disabled()
@@ -111,7 +163,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
 
     assert page.locator("#newEdit").is_hidden()
     page.evaluate("()=>{window.hostCleanup=document.querySelector('#reel').dispose}")
-    assert page.locator("[data-look]").evaluate_all("buttons => buttons.map(b => +b.dataset.look).sort()")==list(range(10))
+    assert page.locator("[data-look]").evaluate_all("buttons => buttons.map(b => +b.dataset.look).sort((a,b)=>a-b)")==list(range(11))
     assert not page.locator(".recipes, #referenceBatch, #referenceBox").count()
     # Reproduce two before shots followed by seven after shots.
     # Sample the real preview separately from the frame-by-frame MP4.

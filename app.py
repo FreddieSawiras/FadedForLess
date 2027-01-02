@@ -2944,6 +2944,9 @@ elif current_page == "Reels" and IS_ADMIN:
     reel_data = {"logo": LOGO_IMG}
     if all(chunks):
         reel_data["blackTrack"] = "".join(chunks)
+    flip_chunks = [os.getenv(f"FFL_FLIP_AUDIO_V1_{i}") for i in range(4)]
+    if all(flip_chunks):
+        reel_data["flipTrack"] = "".join(flip_chunks)
     reel_editor(data=reel_data, key="owner_reel_editor")
 elif current_page == "Customers":
     render_customers()

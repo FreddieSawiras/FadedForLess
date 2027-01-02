@@ -17,7 +17,7 @@ export default function mount({parentElement, data}) {
 }
 
 function edit(root,data,restart){
- root.classList.remove('blackMode');
+ root.classList.remove('blackMode','flipMode');
  const $=s=>root.querySelector(s);
  const all=s=>Array.from(root.querySelectorAll(s));
  const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
@@ -26,7 +26,7 @@ function edit(root,data,restart){
  const fps=30, outro=1.6;
  const range=(name,label,min,max,value,step=.01)=>`<label class="control">${label}<output id="${name}Val"></output>
    <input type="range" id="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
- const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn','Head Spin','Black Transition'];
+ const styles=['Velocity','Signal loss','Night drive','Match cut','Snap zoom','Whip pan','Split slide','Film burn','Head Spin','Black Transition','Flip Transition'];
  const styleButtons=(lo,hi)=>styles.slice(lo,hi).map((name,j)=>`<button data-look="${lo+j}" aria-pressed="${lo+j===0}">${name}</button>`).join('');
  const upload=(id,label,type)=>`<label class="upload"><b>${label}</b><span id="${id}Name">${type==='video'?'Add videos':'Choose audio'}</span><input id="${id}" type="file" ${type==='video'?'multiple':''} accept="${type}/*"></label>`;
  root.innerHTML=`
@@ -59,7 +59,7 @@ function edit(root,data,restart){
      </div>
     </div>
     <div class="pair auto"><button id="director" disabled>Auto Cut</button><button id="undoCut" hidden>Undo cut</button></div>
-    <div class="looks">${styleButtons(0,4)}${styleButtons(8,10)}</div>
+    <div class="looks">${styleButtons(0,4)}${styleButtons(8,11)}</div>
     <p id="styleHint" role="status"></p>
     <details hidden id="spinEditor">
       <summary>Adjust Head Spin</summary>
@@ -111,11 +111,32 @@ function edit(root,data,restart){
  // Half-open black intervals measured on the 30 fps reference. The
  // soundtrack advances during gaps, but the After footage does not.
  const black=()=>look===9;
+ const flip=()=>look===10;
+ const preset=()=>black()||flip();
+ // Frame numbers from the source edit, with the Instagram card excluded.
+ // Each cut switches sides. The two closing After shots face opposite ways.
+ const flipCuts=[4,8,12,19,23,27,32,35,40,43,46,50,54,58,62,65,69,73,78,81,88,94,102,109,118,128,141,154,171,188,196];
+ const flipFrames=228;
+ function flipShot(t){
+   const f=clamp(Math.floor(t*fps+1e-7),0,flipFrames-1);
+   const next=flipCuts.findIndex(n=>n>f);
+   const i=(next<0?flipCuts.length:next)%2;
+   return {i,rotate:f>=171&&f<188,reflect:f>=196};
+ }
+ // Both sources advance even when hidden. This avoids a decoder startup on
+ // every 3-4 frame cut. Short videos repeat only below playable speed.
+ function flipClock(v,t){
+   const duration=flipFrames/fps;
+   const span=Math.min(v.duration,duration*2);
+   const rate=span*Math.ceil(.35*duration/span)/duration;
+   return {pos:Math.min((Math.min(t,duration-1/fps)*rate)%span,span-.002),rate};
+ }
+
  const gaps=[[31,61],[93,123],[154,187],[220,253],[289,319],[352,385]];
  const lastFrame=609, visibleFrames=lastFrame-gaps.reduce((n,[a,b])=>n+b-a,0);
- const cut=()=>black()?gaps.at(-1)[1]/fps:groups[0].reduce((total,c)=>total+c.len,0);
- const end=()=>black()?lastFrame/fps:groups[1].reduce((total,c)=>total+c.len,cut());
- const length=()=>end()+(black()?0:outro);
+ const cut=()=>flip()?171/fps:black()?gaps.at(-1)[1]/fps:groups[0].reduce((total,c)=>total+c.len,0);
+ const end=()=>flip()?flipFrames/fps:black()?lastFrame/fps:groups[1].reduce((total,c)=>total+c.len,cut());
+ const length=()=>end()+(preset()?0:outro);
  function blackShot(t){
    if(!clips[1])return null;
    const f=Math.min(t*fps+1e-7,lastFrame-.001);
@@ -162,7 +183,16 @@ function edit(root,data,restart){
  function remember(){
    for(const c of shots())for(const f of fields)c[f]=read(c,f);
  }
+ function uploadLabels(){
+   groups.forEach((group,i)=>{
+     const input=$(i?'#after':'#before'),count=group.length;
+     input.multiple=!flip();
+     $('#'+input.id+'Name').textContent=flip()?(main(i)?.name||'Choose video'):
+       count?count+' clip'+(count>1?'s':'')+' · Add more':'Add videos';
+   });
+ }
  function listClips(){
+   uploadLabels();
    spin=null;$('#spinEditor').hidden=true;describe();
    layout();
    const list=$('#sequence'), editors=$('#editClips');
@@ -172,7 +202,6 @@ function edit(root,data,restart){
    groups.forEach((group,i)=>{
      clips[i]=main(i)?.v||null;
      const count=group.length;
-     $('#'+(i?'after':'before')+'Name').textContent=count?count+' clip'+(count>1?'s':'')+' · Add more':'Add videos';
      group.forEach((c,j)=>{
        const id=c.key=c===main(i)?i:extra++;
        const title=labels[i]+' '+(j+1);
@@ -211,15 +240,16 @@ function edit(root,data,restart){
    if(matchMedia('(max-width:700px)').matches)$('.monitor').scrollIntoView({block:'center'});
  }
  let look=0, audio=null, ac=null, sound=null, result=null, pending=false, disposed=false;
- let blackAudio=null;
- const activeAudio=()=>black()?($('#blackSound').checked?blackAudio:null):audio;
- async function loadBlackTrack(){
-   if(blackAudio)return;
-   if(!data.blackTrack)throw Error('Missing soundtrack');
-   const source=Uint8Array.from(atob(data.blackTrack),c=>c.charCodeAt(0));
+ let blackAudio=null,flipAudio=null;
+ const activeAudio=()=>flip()?flipAudio:black()?($('#blackSound').checked?blackAudio:null):audio;
+ async function loadPresetTrack(){
+   const encoded=flip()?data.flipTrack:data.blackTrack;
+   if(!encoded)throw Error('Missing soundtrack');
+   const source=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
    const decoded=await context().decodeAudioData(source.buffer);
-   if(decoded.duration<lastFrame/fps-.05)throw Error('Incomplete soundtrack');
-   blackAudio=decoded;
+   if(decoded.duration<length()-.05)throw Error('Incomplete soundtrack');
+   if(flip())flipAudio=decoded;
+   else blackAudio=decoded;
  }
  let finishLive=null, heldKey='';
  const held=document.createElement('canvas'), trail=document.createElement('canvas');
@@ -231,16 +261,20 @@ function edit(root,data,restart){
    'A tight, clean blend for clips from the same angle.'
  ];
  function describe(){
+   if(flip()){
+     $('#styleHint').textContent='7.6 s · Rapid cuts and an upside-down finish. Use matching camera angles. Tap a clip to replace it.';
+     return;
+   }
    $('#styleHint').textContent=black()?'Uses full After clips in order. Before clips and custom audio stay saved for other styles.':look===8?'Keep the entire head in view. The first preview loads a model on this device.':descriptions[look]||styles[look]+' · Original timing';
  }
  describe();
  let playing=false, exporting=false, canceled=false, generation=0, cursor=0, raf=0, logoOK=false;
  const status=t=>$('#status').textContent=t;
- const ready=()=>!!((black()?(!$('#blackSound').checked||blackAudio):clips[0])&&clips[1]&&logoOK&&!pending);
+ const ready=()=>!!((!flip()||flipAudio)&&(black()?(!$('#blackSound').checked||blackAudio):clips[0])&&clips[1]&&logoOK&&!pending);
  function controls(){
    $('#settings').disabled=pending||exporting;
    for(const id of ['play','preview','export','position','align','director'])$('#'+id).disabled=!ready()||exporting;
-   if(black())$('#align').disabled=$('#director').disabled=true;
+   if(preset())$('#align').disabled=$('#director').disabled=true;
    $('#cancel').hidden=$('#progress').hidden=!exporting;
    $('#newEdit').hidden=pending||exporting||(!shots().length&&!audio);
    if($('#newEdit').hidden)$('#newEdit').open=false;
@@ -289,7 +323,7 @@ function edit(root,data,restart){
    for(const el of all('.control input')){
      $('#'+el.id+'Val').textContent=/^(zoom|x|y|volume)/.test(el.id)?el.value+'%':Number(el.value).toFixed(2)+'s';
    }
-   if(audio&&!black())wave();
+   if(audio&&!preset())wave();
    controls();
  }
  function once(v,event){
@@ -373,8 +407,14 @@ function edit(root,data,restart){
            if(disposed){added.forEach(c=>release(c.v));return}
          }
          if(!added.length)throw Error('No clips added. Use playable videos at least 0.55 seconds long.');
-         groups[i].push(...added);listClips();
-         if(audio&&i===0&&!black())sync();
+         if(flip()&&main(i)){
+           // Replace just this side of the pair. Keep any other loaded angles.
+           const index=groups[i].indexOf(main(i));
+           release(groups[i][index].v);
+           groups[i][index]=added[0];
+         }else groups[i].push(...added);
+         listClips();
+         if(audio&&i===0&&!preset())sync();
        }else{
          status('Reading audio…');await loadSong(files[0]);
          if(disposed)return;
@@ -389,6 +429,12 @@ function edit(root,data,restart){
  }
  function hint(){
    if(!logoOK)return status('Waiting for the shop logo. Reload if it does not appear.');
+   if(flip()){
+     if(!flipAudio)return status('Soundtrack unavailable. Tap Flip Transition to retry.');
+     if(!clips[0]||!clips[1])return status('Choose one Before and one After video.');
+     const pair=shots().length>2?'Using the last Before and first After. ':'';
+     return status(pair+'Audio synced · Ready to preview');
+   }
    if(black()){
      if($('#blackSound').checked&&!blackAudio)return status('Soundtrack unavailable. Tap Black Transition to retry or uncheck the soundtrack for a silent reel.');
      if(!clips[1])return status('Add an After video to start.');
@@ -554,8 +600,10 @@ function edit(root,data,restart){
  function selectLook(n){
    look=n;describe();invalidate();
    root.classList.toggle('blackMode',black());
+   root.classList.toggle('flipMode',flip());
+   uploadLabels();
    $('#blackInfo').hidden=!black();
-   $('#preview').textContent=black()?'Preview full reel':'Preview transition';
+   $('#preview').textContent=preset()?'Preview full reel':'Preview transition';
    update();hint();
    all('[data-look]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.look===n)));
  }
@@ -897,6 +945,20 @@ function edit(root,data,restart){
  function paint(t){
    // A seek can drop readyState immediately. Keep the last complete
    // frame on screen until the active shot has a drawable image.
+   if(flip()){
+     const {i,rotate,reflect}=flipShot(t);
+     const v=clips[i]||clips[1-i];
+     if(v&&!drawable(v))return false;
+     ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
+     if(!v){ctx.fillStyle='black';ctx.fillRect(0,0,W,H);mark(1.3);return}
+     const scale=Math.max(W/v.videoWidth,H/v.videoHeight);
+     const w=v.videoWidth*scale,h=v.videoHeight*scale;
+     ctx.save();
+     ctx.translate(W/2,H/2);
+     ctx.scale(rotate?-1:1,rotate||reflect?-1:1);
+     ctx.drawImage(v,-w/2,-h/2,w,h);
+     ctx.restore();return;
+   }
    const shot=black()?blackShot(t):null;
    if(shot&&!shot.gap&&!drawable(shot.c.v))return false;
    if(!black()&&t<end()&&clips[0]&&clips[1]&&!drawable(shotAt(Number(t>=cut()),t).v))return false;
@@ -950,6 +1012,11 @@ function edit(root,data,restart){
    return clamp(read(c,'in')+Math.min(motion(i,t).position,c.len-.001),0,c.v.duration-.002);
  }
  async function seek(i,t){
+   if(flip()){
+     const v=clips[i];
+     if(v)return seekAt(v,flipClock(v,t).pos);
+     return;
+   }
    if(black()){
      const shot=blackShot(t);
      if(i===1&&shot&&!shot.gap)return seekAt(shot.c.v,shot.pos);
@@ -980,7 +1047,7 @@ function edit(root,data,restart){
    return mode==='auto'?(['tape','rise','room','clean'][look]||'clean'):mode;
  }
  function editAudio(){
-   if(black())return blackAudio;
+   if(preset())return activeAudio();
    const rate=audio.sampleRate, offset=Math.round(val('start')*rate), mode=effect();
    const count=Math.min(audio.length-offset,Math.round(length()*rate));
    const beat=Math.round(cut()*rate);
@@ -1042,8 +1109,8 @@ function edit(root,data,restart){
    const buf=editAudio(), offset=from, span=Math.min(length()-from,buf.duration-offset);
    if(span<=0)return null;
    src.buffer=buf;src.connect(gain);gain.connect(destination);
-   const level=black() ? .85:val('volume')/100;
-   if(black()){
+   const level=flip()?1:black() ? .85:val('volume')/100;
+   if(preset()){
      gain.gain.setValueAtTime(level,at);
      src.start(at,offset,span);return src;
    }
@@ -1061,7 +1128,9 @@ function edit(root,data,restart){
      await prepareSpin();
      if(id!==generation)return;
      // Prime subsequent shots at their trim points before starting the clock.
-     if(black()){
+     if(flip()){
+       await Promise.all([seek(0,from),seek(1,from)]);
+     }else if(black()){
        const first=blackShot(from);
        await Promise.all(groups[1].map(c=>seekAt(c.v,c===first.c?first.pos:0)));
      }else await Promise.all(groups.flatMap((group,i)=>group.map(c=>
@@ -1071,16 +1140,26 @@ function edit(root,data,restart){
      paint(from);
      record?.rec.start();
      const start=performance.now();
-     if(activeAudio())sound=soundtrack(ac,record?.dest||ac.destination,from,ac.currentTime);
+     const audioStart=activeAudio()?ac.currentTime:0;
+     if(activeAudio())sound=soundtrack(ac,record?.dest||ac.destination,from,audioStart);
      const running=[null,null], changed=[-1,-1];
      await new Promise((resolve,reject)=>{
        finishLive=resolve;
        function step(){
          if(id!==generation)return resolve();
          try{
-           const t=from+(performance.now()-start)/1000;
+           const t=from+(flip()?ac.currentTime-audioStart:(performance.now()-start)/1000);
            if(t>=to){paint(to);tick(to);return resolve()}
-           if(black()){
+           if(flip()){
+             for(const [i,v] of clips.entries()){
+               const {pos,rate}=flipClock(v,t),drift=pos-v.currentTime;
+               if(!v.seeking&&Math.abs(drift)>.14)v.currentTime=pos;
+               v.playbackRate=clamp(rate+clamp(drift*3,-.12,.12),.25,2.25);
+               if(!running[i]||v.ended){
+                 running[i]=v;v.play().catch(e=>{if(e.name!=='AbortError')reject(e)});
+               }
+             }
+           }else if(black()){
              const {c,gap,pos,rate}=blackShot(t),v=c.v;
              if(running[1]&&(running[1]!==v||gap)){
                running[1].pause();running[1]=null;
@@ -1119,13 +1198,13 @@ function edit(root,data,restart){
    if(matchMedia('(max-width:700px)').matches)$('.monitor').scrollIntoView({block:'center'});
    live(start,finish).catch(()=>{stop();status('Playback failed. Try a browser-compatible MP4.')})}
  $('#play').onclick=()=>playing?stop():preview(cursor>=length()-.05?0:cursor,length());
- $('#preview').onclick=()=>black()?preview(0,length()):preview(Math.max(0,cut()-1.25),Math.min(end(),cut()+1.45));
+ $('#preview').onclick=()=>preset()?preview(0,length()):preview(Math.max(0,cut()-1.25),Math.min(end(),cut()+1.45));
  $('#position').oninput=e=>scrub(+e.target.value);
  async function chooseStyle(n){
    stop();selectLook(n);
-   if(black()&&$('#blackSound').checked&&!blackAudio){
+   if((flip()&&!flipAudio)||(black()&&$('#blackSound').checked&&!blackAudio)){
      pending=true;controls();status('Loading synced soundtrack…');
-     try{await loadBlackTrack()}catch{/* hint offers a retry or explicit mute */}
+     try{await loadPresetTrack()}catch{/* hint offers a retry */}
      if(disposed)return;
      pending=false;update();hint();
    }
@@ -1274,7 +1353,7 @@ function edit(root,data,restart){
      ve.configure(videoConfig);
      // Hard cuts must not inherit a prediction from the preceding shot.
      // Reuse an opaque black surface for every gap, independent of video seeks.
-     const boundaries=new Set(black()?gaps.flat():[Math.round(cut()*fps)]);
+     const boundaries=new Set(flip()?flipCuts:black()?gaps.flat():[Math.round(cut()*fps)]);
      const blank=document.createElement('canvas');
      if(black()){
        blank.width=canvas.width;blank.height=canvas.height;
@@ -1283,13 +1362,14 @@ function edit(root,data,restart){
      for(let f=0;f<frames;f++){
        check();if(fault)throw fault;
        const t=f/fps;
+       const side=flip()?flipShot(t).i:Number(black()||t>=cut());
        if(t<end()){
          if((look<4||look===5||look===6)&&Math.abs(t-cut())<=Math.min(val('pace')/2,main(0).len*.88,main(1).len*.88))await Promise.all([seek(0,t),seek(1,t)]);
-         else await seek(black()||t>=cut()?1:0,t);
+         else await seek(side,t);
        }
        if(paint(t)===false){
          // Offline renders need the requested shot, never a stale frame.
-         await seek(Number(black()||t>=cut()),t);check();
+         await seek(side,t);check();
          if(paint(t)===false)throw Error('Clip frame unavailable.');
        }
        tick(t);
@@ -1352,7 +1432,7 @@ function edit(root,data,restart){
      if(!disposed)await scrub(0);
    }
  };
- logo.onload=()=>{logoOK=true;controls();paint(cursor);if(black()||clips[0]&&clips[1])hint()};
+ logo.onload=()=>{logoOK=true;controls();paint(cursor);if(preset()||clips[0]&&clips[1])hint()};
  logo.onerror=()=>status('Could not load the FFL mark. Reload before exporting.');
  logo.src=data.logo;
  update();paint(0);
